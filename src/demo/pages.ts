@@ -1326,11 +1326,11 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
       const cb = compiled.album.pictures[0].contentBounds;
       const bw = Math.max(1, cb.maxX - cb.minX);
       const bh = Math.max(1, cb.maxY - cb.minY);
-      const scale = Math.min(720 / bw, 440 / bh);
+      const scale = Math.min(680 / bw, 395 / bh);
       const mascotMesh = renderer.createAlbumMesh(compiled.album, {
         pictureIndex: 0,
         x: -(cb.minX + bw * 0.5) * scale,
-        y: 20 - (cb.minY + bh * 0.5) * scale,
+        y: 44 - (cb.minY + bh * 0.5) * scale,
         scaleX: scale,
         scaleY: scale,
       });
@@ -1347,7 +1347,7 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
           align: 'center',
           color: tc.heading,
           originX: 0,
-          originY: -222,
+          originY: -224,
         }),
       });
 
@@ -1356,13 +1356,13 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
         kind: 'text',
         text: renderer.createText(
           arial,
-          `Compiled live from openslug-mascot.svg → .slug v7.6 (${(st.outputBytes / 1024).toFixed(1)} KiB) · ${st.shapeCount} shapes · ${st.meshTriangleCount} direct-stroke tris · 19 linear & radial gradients · Press F for 6-gon hulls or T for theme`,
+          `Compiled live from openslug-mascot.svg → .slug v7.6 (${(st.outputBytes / 1024).toFixed(1)} KiB) · ${st.shapeCount} shapes · ${st.meshTriangleCount} stroke tris · 19 gradients · Press F (wireframe) or T (theme)`,
           {
-            fontSize: 13.5,
+            fontSize: 12.5,
             align: 'center',
             color: tc.sub,
             originX: 0,
-            originY: -252,
+            originY: -254,
           }
         ),
       });
