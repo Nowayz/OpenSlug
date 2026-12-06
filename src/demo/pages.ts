@@ -143,7 +143,7 @@ export interface DemoPageDescriptor {
 }
 
 export const ALL_ALBUM_FILES = [
-  'logo.slug',
+  'openslug',
   'buttons.slug',
   'figure.slug',
   'slug.slug',
@@ -186,7 +186,7 @@ function makeDestroyer(items: PageSceneItem[]): () => void {
   };
 }
 
-/** Helper to place the standard SlugDemo feature-page header + logo.slug! */
+/** Helper to place the standard OpenSlug feature-page header + OpenSlug mascot mark! */
 async function addFeatureHeader(
   renderer: OpenSlugRenderer,
   assets: DemoAssets,
@@ -196,22 +196,26 @@ async function addFeatureHeader(
   subtitle: string,
   dark: boolean
 ): Promise<void> {
-  const [arial, gill, logo] = await Promise.all([
+  const [arial, gill] = await Promise.all([
     assets.getFont('arial.slug'),
     assets.getFont('gillbd.slug'),
-    assets.getAlbum('logo.slug'),
   ]);
   const tc = themeColors(dark);
 
-  // Place logo.slug top-left
-  const logoMesh = renderer.createAlbumMesh(logo, {
+  // Place OpenSlug mascot top-left (aligned beside the two-line header)
+  const mascot = getCompiledMascot().album;
+  const cb = mascot.pictures[0].contentBounds;
+  const bw = Math.max(1, cb.maxX - cb.minX);
+  const bh = Math.max(1, cb.maxY - cb.minY);
+  const scale = Math.min(126 / bw, 78 / bh);
+  const logoMesh = renderer.createAlbumMesh(mascot, {
     pictureIndex: 0,
-    x: -440,
-    y: 230,
-    scaleX: 0.65,
-    scaleY: 0.65,
+    x: -378 - (cb.minX + bw * 0.5) * scale,
+    y: 256 - (cb.minY + bh * 0.5) * scale,
+    scaleX: scale,
+    scaleY: scale,
   });
-  items.push({ kind: 'album', album: { gpu: logoMesh.album, mesh: logoMesh.mesh } });
+  items.push({ kind: 'album', album: { gpu: logoMesh.album, mesh: logoMesh.mesh }, disableWeight: true });
 
   const hdr = renderer.createText(
     gill,
@@ -1051,11 +1055,13 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
   // =========================================================================
   {
     id: 'albums',
-    title: '10. Vector Albums — Logo, Slug, C4, Transvoxel, PGA, CGA',
+    title: '10. Vector Albums — OpenSlug, Slug Algorithm, C4, Transvoxel, PGA, CGA',
     async build(renderer, assets, _dark, extras) {
       const items: PageSceneItem[] = [];
       const albumName = extras?.albumName ?? 'slug.slug';
-      const album = await assets.getAlbum(albumName);
+      const album = albumName === 'openslug'
+        ? getCompiledMascot().album
+        : await assets.getAlbum(albumName);
 
       if (albumName === 'buttons.slug') {
         // Render all 4 icons in buttons.slug side by side!
