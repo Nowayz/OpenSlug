@@ -18,7 +18,7 @@ import {
   mat4RotationY,
   mat4Translation,
   OpenSlugRenderer,
-  parseSlugFile,
+  parseSlugOrOsf,
   ShaderFlags,
   type SlugAlbumData,
   type SlugFontData,
@@ -207,7 +207,7 @@ async function main(): Promise<void> {
       console.error('[OpenSlug Page Load Error]', err);
       statsBar.textContent = `Error: ${msg}`;
       showLoadError(
-        `Could not load "${desc.title}": ${msg}. Make sure the Vite dev server (npm run dev) is running.`
+        `Could not load "${desc.title}": ${msg}. Check your network connection or click Retry.`
       );
     }
   }
@@ -251,16 +251,17 @@ async function main(): Promise<void> {
     const lower = file.name.toLowerCase();
     try {
       const t0 = performance.now();
-      if (lower.endsWith('.slug')) {
-        const parsed = parseSlugFile(await file.arrayBuffer());
+      if (lower.endsWith('.slug') || lower.endsWith('.osf')) {
+        const parsed = await parseSlugOrOsf(await file.arrayBuffer());
         const dt = (performance.now() - t0).toFixed(1);
+        const extLabel = lower.endsWith('.osf') ? '.osf' : '.slug';
         if (parsed.kind === 'font') {
           customUploadedFont = parsed;
-          statsBar.textContent = `Loaded .slug font: ${parsed.metrics.familyName} (${parsed.glyphs.length} glyphs, ${dt} ms)`;
+          statsBar.textContent = `Loaded ${extLabel} font: ${parsed.metrics.familyName} (${parsed.glyphs.length} glyphs, ${dt} ms)`;
         } else {
           customUploadedAlbum = parsed;
           const modeLabel = parsed.pictures.length > 0 ? `${parsed.pictures.length} pic(s)` : `${parsed.shapes.length} icon shape(s)`;
-          statsBar.textContent = `Loaded .slug album: ${file.name} (${modeLabel}, ${dt} ms)`;
+          statsBar.textContent = `Loaded ${extLabel} album: ${file.name} (${modeLabel}, ${dt} ms)`;
         }
       } else if (lower.endsWith('.svg')) {
         const svgText = await file.text();

@@ -20,6 +20,7 @@ Rather than a literal 1:1 Vulkan/D3D12 translation, OpenSlug adapts Slug specifi
 ## Full Library Capabilities
 
 - **`.slug` v7.6 Binary Loader (`parseSlugFont`, `parseSlugAlbum`, `parseSlugFile`):** Built-in Terathon LZ77 decompressor (`COMP`), full Unicode charmaps, kerning, COLR/CPAL color emoji layers, ZWJ & skin-tone sequence tables, OpenType stylistic/figure/case alternates, base/mark diacritic anchors, linear/radial gradients, even-odd fill, and direct `SLUG_STROKE` meshes.
+- **`.osf` (OpenSlug Format v1) Lossless Realtime Delivery Codec (`encodeOsf`, `decodeOsf`, `parseSlugOrOsf`):** Draco-inspired lossless container (~4.4× smaller than `.slug`, ~2.5× smaller than `.slug.gz`) combining band-texture elimination with fast on-the-fly band reconstruction, bit-exact predictive curve coding, SoA metadata transposition, and zero-dependency native `DecompressionStream('deflate-raw')`.
 - **Ahead-of-Time `.slug` v7.6 Compilers & CLIs (`openslug-font`, `openslug-icon`):** Zero-dependency clean-room compilers producing binary-compatible `.slug` v7.6 font (`'fnt\0'`) and album/icon (`'alb\0'`) files verified directly against Terathon's `SlugVulkan.exe` runtime:
   - **`openslug-font` (`compileFontToSlug`):** Compiles TrueType (`.ttf`), OpenType CFF (`.otf` Type 2 CharStrings with exact inflection/curvature cubic→quadratic conversion), and TrueType Collections (`.ttc`) with full `GPOS` (`kern`/`vkrn`/`mark`/`mkmk`), `GSUB` (alternates, `ccmp` decompositions, ligatures, contextual lookahead/backtrack rules), `GDEF`/synthesized ligature carets, `COLR` v0 + `CPAL` v0/v1, live-glyph compaction, 3–6-gon hulls, `-outline`, `-contours`, and `'COMP'` LZ77 compression.
   - **`openslug-icon` (`compileSvgToSlug`):** Compiles single or multi-SVG documents in both Icon mode (`SLUG_MULTICOLOR` consecutive color merging with linear-RGB band headers) and Album/Picture mode (`-pict`, `[0, 1]` normalization, `SLUG_LINEAR`, `SLUG_EVENODD`, linear & radial gradients, direct-stroke ribbon meshes with Gauss-Legendre dashing, and `'HLF4'`/`'FLT4'` `-float`).
@@ -75,26 +76,30 @@ requestAnimationFrame(frame);
 Build the standalone zero-dependency Node CLIs once with `npm run build:cli`:
 
 ```bash
-# Compile a TrueType (.ttf) or OpenType CFF (.otf) font to a .slug v7.6 font binary
+# Compile a TrueType (.ttf) or OpenType CFF (.otf) font to a .slug v7.6 or compact .osf binary
 node dist-cli/openslug-font.mjs path/to/Font.otf -o font.slug -poly-vertex-count 6 -outline 0.04 -round -contours
+node dist-cli/openslug-font.mjs path/to/Font.otf -o font.osf -poly-vertex-count 6
 
-# Compile an SVG icon (SLUG_MULTICOLOR icon mode)
+# Compile an SVG icon (SLUG_MULTICOLOR icon mode) or compact .osf album (-pict)
 node dist-cli/openslug-icon.mjs icon.svg -o icon.slug
+node dist-cli/openslug-icon.mjs diagram1.svg diagram2.svg -pict -float -o album.osf
 
-# Compile one or more SVGs into a multi-picture vector album (-pict, optional -float for rgba32float)
-node dist-cli/openslug-icon.mjs diagram1.svg diagram2.svg -pict -float -o album.slug
+# Transcode existing .slug files into compact lossless .osf binaries
+node scripts/pack-osf.mjs input.slug output.osf
 ```
 
 ## Scripts
 
 ```bash
 npm install
-npm run dev        # Launch interactive 13-page WebGPU SlugDemo showcase
-npm run test       # Run automated Vitest test suite (parsers, layout, shaders, CLIs)
-npm run typecheck  # Strict TypeScript type checking
-npm run build      # Build showcase + verify types
-npm run build:lib  # Compile standalone browser library dist/ + .d.ts declarations
-npm run build:cli  # Bundle standalone dist-cli/openslug-font.mjs & openslug-icon.mjs CLIs
+npm run dev          # Launch interactive 14-page WebGPU showcase
+npm run test         # Run automated Vitest test suite (parsers, .osf codec, layout, shaders, CLIs)
+npm run typecheck    # Strict TypeScript type checking
+npm run build        # Build showcase + verify types
+npm run build:pages  # Build static GitHub Pages bundle into dist-pages/
+npm run build:lib    # Compile standalone browser library dist/ + .d.ts declarations
+npm run build:cli    # Bundle standalone dist-cli/openslug-font.mjs & openslug-icon.mjs CLIs
+npm run pack:osf     # Pack demo .slug assets into compact lossless .osf binaries
 ```
 
 ## Credits & License

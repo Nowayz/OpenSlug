@@ -8,7 +8,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { compileSvgToSlug, type CompileSlugIconOptions } from '../formats/iconCompiler';
+import { encodeOsf } from '../formats/osfCodec';
 
 function printHelp(): void {
   console.log(`openslug-icon — Open-Source Slug v7.6 SVG Icon & Vector Album Compiler (.svg -> .slug)
@@ -26,12 +28,13 @@ Options:
   -poly-edge-factor <f>    Polygon diagonal penalty factor >= 0 (default: 1.0)
   -no-flip-y               Keep raw SVG Y-down coordinates instead of flipping to Slug Y-up
   -no-compress             Disable .slug LZ77 ('COMP') texture compression
+  -osf                     Emit compact lossless .osf (OpenSlug Format) output (also auto-enabled if -o ends with .osf)
   -verbose                 Print detailed compilation statistics
   -h, --help               Show this help message
 `);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 0) {
     console.error('Error: No input SVG file specified. Run with --help for usage.');
@@ -40,6 +43,7 @@ function main(): void {
 
   const inputPaths: string[] = [];
   let outputPath = '';
+  let emitOsf = false;
   let verbose = false;
   const opts: CompileSlugIconOptions = {};
 
@@ -64,6 +68,8 @@ function main(): void {
       opts.flipY = false;
     } else if (a === '-no-compress') {
       opts.compress = false;
+    } else if (a === '-osf') {
+      emitOsf = true;
     } else if (a === '-verbose' || a === '-v') {
       verbose = true;
     } else if (!a.startsWith('-')) {
@@ -80,20 +86,26 @@ function main(): void {
   }
   if (!outputPath) {
     const parsed = path.parse(inputPaths[0]);
-    outputPath = path.join(parsed.dir, `${parsed.name}.slug`);
+    outputPath = path.join(parsed.dir, `${parsed.name}.${emitOsf ? 'osf' : 'slug'}`);
+  } else if (outputPath.toLowerCase().endsWith('.osf')) {
+    emitOsf = true;
   }
 
   const t0 = performance.now();
   const sources = inputPaths.map((p) => fs.readFileSync(p, 'utf8'));
+  if (emitOsf) opts.compress = false;
   const res = compileSvgToSlug(sources, opts);
+  const finalBytes = emitOsf
+    ? await encodeOsf(res.bytes, { deflateRaw: (d) => zlib.deflateRawSync(d, { level: 9 }) })
+    : res.bytes;
   fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
-  fs.writeFileSync(outputPath, res.bytes);
+  fs.writeFileSync(outputPath, finalBytes);
   const ms = (performance.now() - t0).toFixed(1);
 
   if (verbose) {
     const s = res.stats;
     console.log(
-      `Compiled ${inputPaths.length} SVG(s) -> ${outputPath} (${(s.outputBytes / 1024).toFixed(1)} KiB in ${ms} ms)\n` +
+      `Compiled ${inputPaths.length} SVG(s) -> ${outputPath} (${(finalBytes.byteLength / 1024).toFixed(1)} KiB in ${ms} ms)\n` +
       `  Mode: ${s.mode} [${s.curveFormat}]\n` +
       `  Shapes: ${s.shapeCount}, Pictures: ${s.pictureCount}, Stroke Mesh: ${s.meshVertexCount} verts / ${s.meshTriangleCount} tris\n` +
       `  Shader Flags: 0x${s.requiredShaderFlags.toString(16)}\n` +
@@ -101,9 +113,9 @@ function main(): void {
     );
   } else {
     console.log(
-      `openslug-icon: ${inputPaths.length} SVG(s) [${res.stats.mode}] -> ${outputPath} (${res.stats.outputBytes} bytes, ${ms} ms)`
+      `openslug-icon: ${inputPaths.length} SVG(s) [${res.stats.mode}] -> ${outputPath} (${finalBytes.byteLength} bytes, ${ms} ms)`
     );
   }
 }
 
-main();
+void main();

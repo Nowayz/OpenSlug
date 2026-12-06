@@ -5,6 +5,7 @@ node_modules/
 dist/
 dist-lib/
 dist-cli/
+dist-pages/
 .vite/
 
 # Logs & OS junk

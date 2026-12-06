@@ -312,7 +312,10 @@ function parseFontMetrics(bytes: Uint8Array, view: DataView, base: number, count
 /**
  * Parse a `.slug` v7.6 binary Font buffer (`Fonts/*.slug`) into a `SlugFontData`.
  */
-export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
+export function parseSlugFont(
+  buffer: ArrayBuffer | Uint8Array,
+  predecodedTextures?: SlugTextureData
+): SlugFontData {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -326,7 +329,7 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
     throw new Error(`Expected .slug font ('fnt'), got kind 0x${kind.toString(16)}`);
   }
 
-  const textures = parseTextures(bytes, view);
+  const textures = predecodedTextures ?? parseTextures(bytes, view);
   const base = 0x50;
 
   const metricCount = view.getUint32(base + 0x00, true);
@@ -937,7 +940,10 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
 /**
  * Parse a `.slug` v7.6 binary Vector Album buffer (`Albums/*.slug`) into a `SlugAlbumData`.
  */
-export function parseSlugAlbum(buffer: ArrayBuffer | Uint8Array): SlugAlbumData {
+export function parseSlugAlbum(
+  buffer: ArrayBuffer | Uint8Array,
+  predecodedTextures?: SlugTextureData
+): SlugAlbumData {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -951,7 +957,7 @@ export function parseSlugAlbum(buffer: ArrayBuffer | Uint8Array): SlugAlbumData 
     throw new Error(`Expected .slug album ('alb'), got kind 0x${kind.toString(16)}`);
   }
 
-  const textures = parseTextures(bytes, view);
+  const textures = predecodedTextures ?? parseTextures(bytes, view);
   const base = 0x50;
 
   const shapeCount = view.getUint32(base + 0x00, true);

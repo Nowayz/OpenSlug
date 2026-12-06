@@ -24,6 +24,17 @@ export {
 // Binary formats, ahead-of-time .slug compilers & runtime compilers
 export { parseSlugFont, parseSlugAlbum, parseSlugFile } from './formats/slugParser';
 export {
+  MAGIC_OSF1,
+  isOsfBuffer,
+  readOsfHeader,
+  encodeOsf,
+  decodeOsf,
+  parseSlugOrOsf,
+  decodeOsfToSlugBytes,
+  type OsfCodecOptions,
+  type OsfHeaderInfo,
+} from './formats/osfCodec';
+export {
   encodeSlugFont,
   encodeSlugAlbum,
   type EncodeSlugOptions,

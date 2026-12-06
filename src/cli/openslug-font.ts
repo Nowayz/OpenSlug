@@ -7,7 +7,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { compileFontToSlug, type CompileSlugFontOptions } from '../formats/fontCompiler';
+import { encodeOsf } from '../formats/osfCodec';
 
 function printHelp(): void {
   console.log(`openslug-font — Open-Source Slug v7.6 Font Compiler (.ttf / .otf / .ttc -> .slug)
@@ -33,12 +35,13 @@ Options:
   -no-alt                  Skip OpenType alternate extraction
   -no-layer                Skip COLR/CPAL color layer extraction
   -no-compress             Disable .slug LZ77 ('COMP') texture compression
+  -osf                     Emit compact lossless .osf (OpenSlug Format) output (also auto-enabled if -o ends with .osf)
   -verbose                 Print detailed compilation statistics
   -h, --help               Show this help message
 `);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 0) {
     console.error('Error: No input font file specified. Run with --help for usage.');
@@ -47,6 +50,7 @@ function main(): void {
 
   let inputPath = '';
   let outputPath = '';
+  let emitOsf = false;
   let verbose = false;
   const opts: CompileSlugFontOptions = {};
 
@@ -89,6 +93,8 @@ function main(): void {
       opts.enableLayer = false;
     } else if (a === '-no-compress') {
       opts.compress = false;
+    } else if (a === '-osf') {
+      emitOsf = true;
     } else if (a === '-verbose' || a === '-v') {
       verbose = true;
     } else if (!a.startsWith('-')) {
@@ -105,20 +111,26 @@ function main(): void {
   }
   if (!outputPath) {
     const parsed = path.parse(inputPath);
-    outputPath = path.join(parsed.dir, `${parsed.name}.slug`);
+    outputPath = path.join(parsed.dir, `${parsed.name}.${emitOsf ? 'osf' : 'slug'}`);
+  } else if (outputPath.toLowerCase().endsWith('.osf')) {
+    emitOsf = true;
   }
 
   const t0 = performance.now();
   const raw = new Uint8Array(fs.readFileSync(inputPath));
+  if (emitOsf) opts.compress = false;
   const res = compileFontToSlug(raw, opts);
+  const finalBytes = emitOsf
+    ? await encodeOsf(res.bytes, { deflateRaw: (d) => zlib.deflateRawSync(d, { level: 9 }) })
+    : res.bytes;
   fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
-  fs.writeFileSync(outputPath, res.bytes);
+  fs.writeFileSync(outputPath, finalBytes);
   const ms = (performance.now() - t0).toFixed(1);
 
   if (verbose) {
     const s = res.stats;
     console.log(
-      `Compiled ${path.basename(inputPath)} -> ${outputPath} (${(s.outputBytes / 1024).toFixed(1)} KiB in ${ms} ms)\n` +
+      `Compiled ${path.basename(inputPath)} -> ${outputPath} (${(finalBytes.byteLength / 1024).toFixed(1)} KiB in ${ms} ms)\n` +
       `  Font: ${s.familyName} (${s.styleName}) [${s.outlineFormat}]\n` +
       `  Glyphs: ${s.glyphCount} total (${s.nonEmptyGlyphs} outlined, ${s.mappedCodePoints} code points)\n` +
       `  OpenType: kern=${s.kernPairs}, vkern=${s.vkernPairs}, anchors=${s.baseAnchorGlyphs}/${s.markAnchorGlyphs}, ` +
@@ -127,9 +139,9 @@ function main(): void {
     );
   } else {
     console.log(
-      `openslug-font: ${res.stats.familyName} (${res.stats.glyphCount} glyphs) -> ${outputPath} (${res.stats.outputBytes} bytes, ${ms} ms)`
+      `openslug-font: ${res.stats.familyName} (${res.stats.glyphCount} glyphs) -> ${outputPath} (${finalBytes.byteLength} bytes, ${ms} ms)`
     );
   }
 }
 
-main();
+void main();

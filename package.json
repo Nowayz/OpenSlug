@@ -24,8 +24,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:pages": "tsc --noEmit && vite build --outDir dist-pages",
     "build:lib": "tsc --project tsconfig.lib.json --emitDeclarationOnly && node scripts/build-lib.mjs",
     "build:cli": "node scripts/build-cli.mjs",
+    "pack:osf": "node scripts/pack-osf.mjs",
     "prepare": "npm run build:lib && npm run build:cli",
     "preview": "vite preview",
     "test": "vitest run",

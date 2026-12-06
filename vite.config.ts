@@ -38,6 +38,7 @@ function serveSlugAssetsPlugin() {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [serveSlugAssetsPlugin()],
   server: {
     port: 5173,

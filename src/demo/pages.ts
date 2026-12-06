@@ -11,8 +11,7 @@ import {
   OpenSlugRenderer,
   OpenSlugTextObject,
   OpenSlugVectorBuilder,
-  parseSlugAlbum,
-  parseSlugFont,
+  parseSlugOrOsf,
   ShaderFlags,
   type ColorRGBA,
   type OpenSlugGPUAlbum,
@@ -49,30 +48,44 @@ export function createAssetLoader(): DemoAssets {
   const pendingFonts = new Map<string, Promise<SlugFontData>>();
   const pendingAlbums = new Map<string, Promise<SlugAlbumData>>();
 
-  const fetchBuf = async (rel: string): Promise<ArrayBuffer> => {
-    const res = await fetch(`/slug-assets/${rel}`);
-    if (!res.ok) throw new Error(`Failed to fetch /slug-assets/${rel} (${res.status})`);
-    return res.arrayBuffer();
+  const baseUrl = (import.meta.env.BASE_URL ?? './').replace(/\/?$/, '/');
+
+  const fetchAssetBuf = async (rel: string): Promise<ArrayBuffer> => {
+    const osfRel = rel.replace(/\.slug$/i, '.osf');
+    const osfUrl = `${baseUrl}slug-assets/${osfRel}`;
+    const res = await fetch(osfUrl);
+    if (res.ok) return res.arrayBuffer();
+    if (osfRel !== rel) {
+      const slugUrl = `${baseUrl}slug-assets/${rel}`;
+      const fallback = await fetch(slugUrl);
+      if (fallback.ok) return fallback.arrayBuffer();
+    }
+    throw new Error(`Failed to fetch ${osfUrl} (${res.status})`);
   };
 
   return {
     fonts,
     albums,
     async getFont(name: string): Promise<SlugFontData> {
-      const existing = fonts.get(name);
+      // story.slug is byte-identical to arial.slug; share the cached asset to avoid duplicate download
+      const canonical = name === 'story.slug' ? 'arial.slug' : name;
+      const existing = fonts.get(canonical);
       if (existing) return existing;
-      let inflight = pendingFonts.get(name);
+      let inflight = pendingFonts.get(canonical);
       if (!inflight) {
-        inflight = fetchBuf(`Fonts/${name}`)
-          .then((buf) => {
-            const parsed = parseSlugFont(buf);
-            fonts.set(name, parsed);
+        inflight = fetchAssetBuf(`Fonts/${canonical}`)
+          .then(async (buf) => {
+            const parsed = await parseSlugOrOsf(buf);
+            if (parsed.kind !== 'font') {
+              throw new Error(`Expected font asset for Fonts/${canonical}, got ${parsed.kind}`);
+            }
+            fonts.set(canonical, parsed);
             return parsed;
           })
           .finally(() => {
-            pendingFonts.delete(name);
+            pendingFonts.delete(canonical);
           });
-        pendingFonts.set(name, inflight);
+        pendingFonts.set(canonical, inflight);
       }
       return inflight;
     },
@@ -81,9 +94,12 @@ export function createAssetLoader(): DemoAssets {
       if (existing) return existing;
       let inflight = pendingAlbums.get(name);
       if (!inflight) {
-        inflight = fetchBuf(`Albums/${name}`)
-          .then((buf) => {
-            const parsed = parseSlugAlbum(buf);
+        inflight = fetchAssetBuf(`Albums/${name}`)
+          .then(async (buf) => {
+            const parsed = await parseSlugOrOsf(buf);
+            if (parsed.kind !== 'album') {
+              throw new Error(`Expected album asset for Albums/${name}, got ${parsed.kind}`);
+            }
             albums.set(name, parsed);
             return parsed;
           })
