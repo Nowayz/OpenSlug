@@ -166,6 +166,8 @@ export class OpenSlugRenderer {
   private readonly wirePipelineLayout: GPUPipelineLayout;
 
   private readonly pipelines = new Map<string, GPURenderPipeline>();
+  // Direct 256-entry O(1) cache for default `(this.format, this.linearVertexColor)` pipelines (zero string alloc!)
+  private readonly defaultPipelines = new Array<GPURenderPipeline | undefined>(256);
   private readonly wirePipelines = new Map<string, GPURenderPipeline>();
   private readonly uniformPool: DynamicUniformPool;
   private readonly transientPool: TransientGeometryPool;
@@ -174,7 +176,15 @@ export class OpenSlugRenderer {
   private readonly albumCache = new WeakMap<SlugAlbumData, OpenSlugGPUAlbum>();
 
   private readonly drawQueue: QueuedDrawItem[] = [];
-  private flushedOffsets: number[] = [];
+  private flushedOffsets = new Uint32Array(256);
+  private readonly dynOffsetScratch: [number] = [0];
+  private readonly spanScratch = {
+    firstIndex: 0,
+    indexCount: 0,
+    firstWireIndex: 0,
+    wireIndexCount: 0,
+    vertexCount: 0,
+  };
   private flushed = false;
   private coalescedDraws = 0;
   private lastStats: OpenSlugFrameStats = {
@@ -382,6 +392,13 @@ export class OpenSlugRenderer {
     linearVertexColor?: boolean
   ): GPURenderPipeline {
     const key = shaderFlags & 0xff;
+    const isDefault =
+      targetFormat === this.format &&
+      (linearVertexColor === undefined || linearVertexColor === this.linearVertexColor);
+    if (isDefault) {
+      const fast = this.defaultPipelines[key];
+      if (fast) return fast;
+    }
     const linear =
       linearVertexColor !== undefined
         ? linearVertexColor
@@ -390,7 +407,10 @@ export class OpenSlugRenderer {
           : targetFormat.endsWith('-srgb');
     const cacheKey = `${key}|${targetFormat}|${linear ? 1 : 0}`;
     let pipe = this.pipelines.get(cacheKey);
-    if (pipe) return pipe;
+    if (pipe) {
+      if (isDefault) this.defaultPipelines[key] = pipe;
+      return pipe;
+    }
 
     const coverageBits = key & 0xc0;
     let coverageMode = 0;
@@ -460,6 +480,7 @@ export class OpenSlugRenderer {
     });
 
     this.pipelines.set(cacheKey, pipe);
+    if (isDefault) this.defaultPipelines[key] = pipe;
     return pipe;
   }
 
@@ -507,7 +528,6 @@ export class OpenSlugRenderer {
   /** Begin collecting draw calls for a new frame. */
   beginFrame(): void {
     this.drawQueue.length = 0;
-    this.flushedOffsets.length = 0;
     this.flushed = false;
     this.coalescedDraws = 0;
     this.uniformPool.reset();
@@ -518,11 +538,24 @@ export class OpenSlugRenderer {
   drawText(textObj: OpenSlugTextObject, options: DrawCallOptions): void {
     const extraFlags = options.shaderFlags ?? 0;
     const wire = options.wireframe ?? false;
-    for (const batch of textObj.meshes) {
-      this.drawMesh(batch.font.gpu, batch.mesh, {
-        ...options,
-        shaderFlags: batch.mesh.shaderFlags | extraFlags,
+    const mvp = options.mvp ?? mat4Identity();
+    const vw = options.viewportWidth;
+    const vh = options.viewportHeight;
+    const scissor = options.scissorRect;
+    const meshes = textObj.meshes;
+    for (let i = 0; i < meshes.length; i++) {
+      const batch = meshes[i];
+      if (batch.mesh.indexCount === 0) continue;
+      this.drawQueue.push({
+        kind: 'static',
+        textures: batch.font.gpu,
+        mesh: batch.mesh,
+        mvp,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        shaderFlags: (batch.mesh.shaderFlags | extraFlags) & 0xff,
         wireframe: wire,
+        scissorRect: scissor,
       });
     }
   }
@@ -560,8 +593,8 @@ export class OpenSlugRenderer {
     const wire = options.wireframe ?? false;
     const mvp = options.mvp ?? mat4Identity();
     const flags = (meshData.shaderFlags | (options.shaderFlags ?? 0)) & 0xff;
-    const span = this.transientPool.appendMesh(meshData, wire);
-    this.enqueueDynamicSpan(textures, span, mvp, options, flags, wire);
+    this.transientPool.appendMeshInto(meshData, wire, this.spanScratch);
+    this.enqueueDynamicSpan(textures, this.spanScratch, mvp, options, flags, wire);
   }
 
   /**
@@ -586,7 +619,7 @@ export class OpenSlugRenderer {
     const wire = options.wireframe ?? false;
     const mvp = options.mvp ?? mat4Identity();
     const flags = (options.shaderFlags ?? 0) & 0xff;
-    const span = this.transientPool.appendSubMesh(
+    this.transientPool.appendSubMeshInto(
       vertices,
       firstVertex,
       vertexCount,
@@ -594,9 +627,10 @@ export class OpenSlugRenderer {
       firstIndex,
       indexCount,
       indexBase,
-      wire
+      wire,
+      this.spanScratch
     );
-    return this.enqueueDynamicSpan(textures, span, mvp, options, flags, wire, coalesce);
+    return this.enqueueDynamicSpan(textures, this.spanScratch, mvp, options, flags, wire, coalesce);
   }
 
   private enqueueDynamicSpan(
@@ -665,12 +699,17 @@ export class OpenSlugRenderer {
   ): TextLayoutResult {
     const layout = layoutText(primaryFont, text, layoutOptions);
     const extraFlags = drawOptions.shaderFlags ?? 0;
-    for (const batch of layout.batches) {
+    const wire = drawOptions.wireframe ?? false;
+    const mvp = drawOptions.mvp ?? mat4Identity();
+    const batches = layout.batches;
+    for (let i = 0; i < batches.length; i++) {
+      const batch = batches[i];
+      const meshData = batch.mesh;
+      if (meshData.indexCount === 0 || meshData.vertexCount === 0) continue;
       const gpuFont = this.uploadFont(batch.font);
-      this.drawDynamicMesh(gpuFont.gpu, batch.mesh, {
-        ...drawOptions,
-        shaderFlags: batch.mesh.shaderFlags | extraFlags,
-      });
+      const flags = (meshData.shaderFlags | extraFlags) & 0xff;
+      this.transientPool.appendMeshInto(meshData, wire, this.spanScratch);
+      this.enqueueDynamicSpan(gpuFont.gpu, this.spanScratch, mvp, drawOptions, flags, wire);
     }
     return layout;
   }
@@ -681,14 +720,19 @@ export class OpenSlugRenderer {
    */
   flushFrame(): void {
     if (this.flushed) return;
-    const offsets = new Array<number>(this.drawQueue.length);
-    for (let i = 0; i < this.drawQueue.length; i++) {
+    const qLen = this.drawQueue.length;
+    if (qLen > this.flushedOffsets.length) {
+      let next = this.flushedOffsets.length * 2;
+      while (next < qLen) next *= 2;
+      this.flushedOffsets = new Uint32Array(next);
+    }
+    const offsets = this.flushedOffsets;
+    for (let i = 0; i < qLen; i++) {
       const item = this.drawQueue[i];
       offsets[i] = this.uniformPool.allocate(item.mvp, item.viewportWidth, item.viewportHeight);
     }
     this.uniformPool.flush();
     this.transientPool.flush();
-    this.flushedOffsets = offsets;
     this.flushed = true;
   }
 
@@ -746,7 +790,8 @@ export class OpenSlugRenderer {
         pass.setPipeline(pipe);
         lastPipe = pipe;
       }
-      pass.setBindGroup(0, this.uniformPool.bindGroup, [offsets[i]]);
+      this.dynOffsetScratch[0] = offsets[i];
+      pass.setBindGroup(0, this.uniformPool.bindGroup, this.dynOffsetScratch);
       if (item.textures.bindGroup !== lastTexBg) {
         pass.setBindGroup(1, item.textures.bindGroup);
         lastTexBg = item.textures.bindGroup;
@@ -799,7 +844,8 @@ export class OpenSlugRenderer {
         pass.setPipeline(this.getWireframePipeline(targetFormat));
         wireInitialized = true;
       }
-      pass.setBindGroup(0, this.uniformPool.bindGroup, [offsets[i]]);
+      this.dynOffsetScratch[0] = offsets[i];
+      pass.setBindGroup(0, this.uniformPool.bindGroup, this.dynOffsetScratch);
 
       if (item.kind === 'static') {
         const wire = item.mesh.getWireframeBuffer(this.device);
@@ -887,6 +933,7 @@ export class OpenSlugRenderer {
     this.uniformPool.destroy();
     this.transientPool.destroy();
     this.pipelines.clear();
+    this.defaultPipelines.fill(undefined);
     this.wirePipelines.clear();
   }
 }

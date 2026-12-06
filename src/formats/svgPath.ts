@@ -170,7 +170,11 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
 
   const fy = (y: number) => (flipY ? -y : y);
   const nextNum = () => parseFloat(tokens[i++]);
-  const hasNum = () => i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i]);
+  const isCmdToken = (tok: string): boolean => {
+    if (tok.length !== 1) return false;
+    const cc = tok.charCodeAt(0);
+    return (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122);
+  };
 
   const flushSubpath = (closed: boolean) => {
     if (current.length > 0) {
@@ -181,7 +185,7 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
   };
 
   while (i < tokens.length) {
-    if (/^[a-zA-Z]$/.test(tokens[i])) {
+    if (isCmdToken(tokens[i])) {
       cmd = tokens[i++];
     } else if (!cmd) {
       break;
@@ -323,7 +327,8 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       }
       case 'Z':
       case 'z': {
-        if (Math.hypot(cx - sx, cy - sy) > EPS) {
+        const dx = cx - sx, dy = cy - sy;
+        if (dx * dx + dy * dy > EPS * EPS) {
           current.push({ x1: cx, y1: fy(cy), x2: sx, y2: fy(sy), x3: sx, y3: fy(sy), isLine: true });
         }
         cx = sx;
@@ -336,10 +341,6 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       default:
         cmd = '';
         break;
-    }
-
-    if (!hasNum() && cmd !== 'Z' && cmd !== 'z') {
-      // Wait for next command token
     }
   }
   flushSubpath(false);

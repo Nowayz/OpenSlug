@@ -341,11 +341,28 @@ export class DynamicUniformPool {
 
     const slot = this.count++;
     const fOff = (slot * UNIFORM_SLOT_ALIGNMENT) >>> 2;
-    this.cpuData.set(mvpRowMajor, fOff);
-    this.cpuData[fOff + 16] = viewportWidth;
-    this.cpuData[fOff + 17] = viewportHeight;
-    this.cpuData[fOff + 18] = 0;
-    this.cpuData[fOff + 19] = 0;
+    const dst = this.cpuData;
+    // Direct unrolled 16-float copy avoids TypedArray.set call overhead on small 64-byte uniform slots
+    dst[fOff] = mvpRowMajor[0];
+    dst[fOff + 1] = mvpRowMajor[1];
+    dst[fOff + 2] = mvpRowMajor[2];
+    dst[fOff + 3] = mvpRowMajor[3];
+    dst[fOff + 4] = mvpRowMajor[4];
+    dst[fOff + 5] = mvpRowMajor[5];
+    dst[fOff + 6] = mvpRowMajor[6];
+    dst[fOff + 7] = mvpRowMajor[7];
+    dst[fOff + 8] = mvpRowMajor[8];
+    dst[fOff + 9] = mvpRowMajor[9];
+    dst[fOff + 10] = mvpRowMajor[10];
+    dst[fOff + 11] = mvpRowMajor[11];
+    dst[fOff + 12] = mvpRowMajor[12];
+    dst[fOff + 13] = mvpRowMajor[13];
+    dst[fOff + 14] = mvpRowMajor[14];
+    dst[fOff + 15] = mvpRowMajor[15];
+    dst[fOff + 16] = viewportWidth;
+    dst[fOff + 17] = viewportHeight;
+    dst[fOff + 18] = 0;
+    dst[fOff + 19] = 0;
 
     return slot * UNIFORM_SLOT_ALIGNMENT;
   }
@@ -500,15 +517,32 @@ export class TransientGeometryPool {
 
   /** Append CPU mesh data into the per-frame pool with rebased `uint32` indices. */
   appendMesh(data: OpenSlugMeshData, includeWireframe: boolean): TransientMeshSpan {
+    const out: TransientMeshSpan = {
+      firstIndex: this.iCount,
+      indexCount: 0,
+      firstWireIndex: this.wCount,
+      wireIndexCount: 0,
+      vertexCount: 0,
+    };
+    this.appendMeshInto(data, includeWireframe, out);
+    return out;
+  }
+
+  /** Zero-allocation internal variant of `appendMesh` writing directly into `outSpan`. */
+  appendMeshInto(data: OpenSlugMeshData, includeWireframe: boolean, outSpan: TransientMeshSpan): void {
     const vCnt = data.vertexCount;
     const iCnt = data.indexCount;
     if (vCnt === 0 || iCnt === 0) {
-      return { firstIndex: this.iCount, indexCount: 0, firstWireIndex: this.wCount, wireIndexCount: 0, vertexCount: 0 };
+      outSpan.firstIndex = this.iCount;
+      outSpan.indexCount = 0;
+      outSpan.firstWireIndex = this.wCount;
+      outSpan.wireIndexCount = 0;
+      outSpan.vertexCount = 0;
+      return;
     }
 
     const srcVertBytes = new Uint8Array(data.vertices, 0, vCnt * SLUG_VERTEX_STRIDE);
-
-    return this.appendSubMesh(srcVertBytes, 0, vCnt, data.indices, 0, iCnt, 0, includeWireframe);
+    this.appendSubMeshInto(srcVertBytes, 0, vCnt, data.indices, 0, iCnt, 0, includeWireframe, outSpan);
   }
 
   /**
@@ -525,8 +559,46 @@ export class TransientGeometryPool {
     indexBase = firstVertex,
     includeWireframe = false
   ): TransientMeshSpan {
+    const out: TransientMeshSpan = {
+      firstIndex: this.iCount,
+      indexCount: 0,
+      firstWireIndex: this.wCount,
+      wireIndexCount: 0,
+      vertexCount: 0,
+    };
+    this.appendSubMeshInto(
+      srcVerts,
+      firstVertex,
+      vertexCount,
+      srcIndices,
+      firstSrcIndex,
+      indexCount,
+      indexBase,
+      includeWireframe,
+      out
+    );
+    return out;
+  }
+
+  /** Zero-allocation internal variant of `appendSubMesh` writing directly into `outSpan`. */
+  appendSubMeshInto(
+    srcVerts: Uint8Array,
+    firstVertex: number,
+    vertexCount: number,
+    srcIndices: Uint16Array | Uint32Array,
+    firstSrcIndex: number,
+    indexCount: number,
+    indexBase: number,
+    includeWireframe: boolean,
+    outSpan: TransientMeshSpan
+  ): void {
     if (vertexCount === 0 || indexCount === 0) {
-      return { firstIndex: this.iCount, indexCount: 0, firstWireIndex: this.wCount, wireIndexCount: 0, vertexCount: 0 };
+      outSpan.firstIndex = this.iCount;
+      outSpan.indexCount = 0;
+      outSpan.firstWireIndex = this.wCount;
+      outSpan.wireIndexCount = 0;
+      outSpan.vertexCount = 0;
+      return;
     }
 
     this.ensureVerts(vertexCount);
@@ -535,46 +607,51 @@ export class TransientGeometryPool {
     const baseV = this.vCount;
     const firstIndex = this.iCount;
     const vByteStart = firstVertex * SLUG_VERTEX_STRIDE;
-    const vByteEnd = vByteStart + vertexCount * SLUG_VERTEX_STRIDE;
-    this.cpuVerts.set(srcVerts.subarray(vByteStart, vByteEnd), baseV * SLUG_VERTEX_STRIDE);
+    const vByteLen = vertexCount * SLUG_VERTEX_STRIDE;
+    if (vByteStart === 0 && vByteLen === srcVerts.byteLength) {
+      this.cpuVerts.set(srcVerts, baseV * SLUG_VERTEX_STRIDE);
+    } else {
+      this.cpuVerts.set(srcVerts.subarray(vByteStart, vByteStart + vByteLen), baseV * SLUG_VERTEX_STRIDE);
+    }
 
     const delta = baseV - indexBase;
+    const dstIndices = this.cpuIndices;
     for (let i = 0; i < indexCount; i++) {
-      this.cpuIndices[firstIndex + i] = srcIndices[firstSrcIndex + i] + delta;
+      dstIndices[firstIndex + i] = srcIndices[firstSrcIndex + i] + delta;
     }
 
     let firstWireIndex = this.wCount;
     let wireIndexCount = 0;
     if (includeWireframe) {
-      const triCount = Math.floor(indexCount / 3);
+      const triCount = (indexCount / 3) | 0;
       wireIndexCount = triCount * 6;
       this.ensureWireIndices(wireIndexCount);
       firstWireIndex = this.wCount;
+      const dstWire = this.cpuWireIndices;
       for (let t = 0; t < triCount; t++) {
-        const a = this.cpuIndices[firstIndex + t * 3];
-        const b = this.cpuIndices[firstIndex + t * 3 + 1];
-        const c = this.cpuIndices[firstIndex + t * 3 + 2];
+        const idxOff = firstIndex + t * 3;
+        const a = dstIndices[idxOff];
+        const b = dstIndices[idxOff + 1];
+        const c = dstIndices[idxOff + 2];
         const o = firstWireIndex + t * 6;
-        this.cpuWireIndices[o] = a;
-        this.cpuWireIndices[o + 1] = b;
-        this.cpuWireIndices[o + 2] = b;
-        this.cpuWireIndices[o + 3] = c;
-        this.cpuWireIndices[o + 4] = c;
-        this.cpuWireIndices[o + 5] = a;
+        dstWire[o] = a;
+        dstWire[o + 1] = b;
+        dstWire[o + 2] = b;
+        dstWire[o + 3] = c;
+        dstWire[o + 4] = c;
+        dstWire[o + 5] = a;
       }
       this.wCount += wireIndexCount;
     }
 
-    this.vCount += vertexCount;
-    this.iCount += indexCount;
+    this.vCount = baseV + vertexCount;
+    this.iCount = firstIndex + indexCount;
 
-    return {
-      firstIndex,
-      indexCount,
-      firstWireIndex,
-      wireIndexCount,
-      vertexCount,
-    };
+    outSpan.firstIndex = firstIndex;
+    outSpan.indexCount = indexCount;
+    outSpan.firstWireIndex = firstWireIndex;
+    outSpan.wireIndexCount = wireIndexCount;
+    outSpan.vertexCount = vertexCount;
   }
 
   /** Upload all appended transient geometry for this frame in 2–3 `queue.writeBuffer` calls. */

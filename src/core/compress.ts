@@ -16,113 +16,17 @@ const HASH_BITS = 15;
 const HASH_SIZE = 1 << HASH_BITS;
 const HASH_MASK = HASH_SIZE - 1;
 const MAX_DIST = 65536;
+const PREV_MASK = MAX_DIST - 1;
 const MAX_MATCH_LEN = 65827; // 0x10123
 const MAX_LIT_LEN = 65824;   // 0x10120
 const MAX_CHAIN = 24;
 
-function hash4(src: Uint8Array, pos: number): number {
-  const v =
-    (src[pos] |
-      (src[pos + 1] << 8) |
-      (src[pos + 2] << 16) |
-      (src[pos + 3] << 24)) >>>
-    0;
-  return (Math.imul(v, 0x9e3779b1) >>> (32 - HASH_BITS)) & HASH_MASK;
-}
-
-class ByteWriter {
-  private buf: Uint8Array;
-  private len = 0;
-
-  constructor(initialCap: number) {
-    this.buf = new Uint8Array(Math.max(256, initialCap));
-  }
-
-  private ensure(extra: number): void {
-    const need = this.len + extra;
-    if (need <= this.buf.length) return;
-    let next = this.buf.length * 2;
-    while (next < need) next *= 2;
-    const grown = new Uint8Array(next);
-    grown.set(this.buf.subarray(0, this.len));
-    this.buf = grown;
-  }
-
-  pushByte(b: number): void {
-    this.ensure(1);
-    this.buf[this.len++] = b & 0xff;
-  }
-
-  pushSlice(src: Uint8Array, start: number, count: number): void {
-    this.ensure(count);
-    this.buf.set(src.subarray(start, start + count), this.len);
-    this.len += count;
-  }
-
-  finish(): Uint8Array {
-    return this.buf.slice(0, this.len);
-  }
-}
-
-function emitLiterals(out: ByteWriter, src: Uint8Array, start: number, count: number): void {
-  let pos = start;
-  let rem = count;
-  while (rem > 0) {
-    const chunk = rem > MAX_LIT_LEN ? MAX_LIT_LEN : rem;
-    if (chunk <= 32) {
-      out.pushByte(chunk - 1);
-    } else if (chunk <= 288) {
-      out.pushByte(0x20);
-      out.pushByte(chunk - 0x21);
-    } else {
-      const n = chunk - 0x121;
-      out.pushByte(0x21);
-      out.pushByte((n >>> 8) & 0xff);
-      out.pushByte(n & 0xff);
-    }
-    out.pushSlice(src, pos, chunk);
-    pos += chunk;
-    rem -= chunk;
-  }
-}
-
-function emitMatch(out: ByteWriter, len: number, dist: number): void {
-  const d = dist - 1;
-  if (dist <= 256) {
-    if (len <= 35) {
-      out.pushByte(0x40 | (len - 4));
-      out.pushByte(d);
-    } else if (len <= 291) {
-      out.pushByte(0x60);
-      out.pushByte(len - 0x24);
-      out.pushByte(d);
-    } else {
-      const n = len - 0x124;
-      out.pushByte(0x61);
-      out.pushByte((n >>> 8) & 0xff);
-      out.pushByte(n & 0xff);
-      out.pushByte(d);
-    }
-  } else {
-    if (len <= 35) {
-      out.pushByte(0x80 | (len - 4));
-      out.pushByte((d >>> 8) & 0xff);
-      out.pushByte(d & 0xff);
-    } else if (len <= 291) {
-      out.pushByte(0xa0);
-      out.pushByte(len - 0x24);
-      out.pushByte((d >>> 8) & 0xff);
-      out.pushByte(d & 0xff);
-    } else {
-      const n = len - 0x124;
-      out.pushByte(0xa1);
-      out.pushByte((n >>> 8) & 0xff);
-      out.pushByte(n & 0xff);
-      out.pushByte((d >>> 8) & 0xff);
-      out.pushByte(d & 0xff);
-    }
-  }
-}
+// Reusable fixed-size hash-chain scratch buffers (synchronous, non-reentrant).
+// `head` stores `pos + _epoch` so clearing between calls is O(1) until 31-bit wrap.
+// `prev` is a 65536-entry ring buffer indexed by `pos & 0xFFFF`, keeping working set in L2 cache.
+const _head = new Int32Array(HASH_SIZE);
+const _prev = new Int32Array(MAX_DIST);
+let _epoch = 1;
 
 /**
  * Compress a raw byte buffer into a `.slug` v7.6 `'COMP'` LZ77 stream.
@@ -131,19 +35,80 @@ function emitMatch(out: ByteWriter, len: number, dist: number): void {
  */
 export function compressSlugBlock(src: Uint8Array, appendTerminator = false): Uint8Array {
   const n = src.length;
-  const out = new ByteWriter(Math.max(256, n >>> 1));
   if (n === 0) {
-    if (appendTerminator) out.pushByte(0xc0);
-    return out.finish();
+    return appendTerminator ? new Uint8Array([0xc0]) : new Uint8Array(0);
   }
   if (n < 8) {
-    emitLiterals(out, src, 0, n);
-    if (appendTerminator) out.pushByte(0xc0);
-    return out.finish();
+    const out = new Uint8Array(1 + n + (appendTerminator ? 1 : 0));
+    out[0] = n - 1;
+    for (let i = 0; i < n; i++) out[1 + i] = src[i];
+    if (appendTerminator) out[1 + n] = 0xc0;
+    return out;
   }
 
-  const head = new Int32Array(HASH_SIZE).fill(-1);
-  const prev = new Int32Array(n).fill(-1);
+  let outCap = Math.max(256, (n >>> 1) + 1024);
+  let out = new Uint8Array(outCap);
+  let op = 0;
+
+  const grow = (extra: number): void => {
+    const need = op + extra;
+    let next = outCap * 2;
+    while (next < need) next *= 2;
+    const grown = new Uint8Array(next);
+    grown.set(out.subarray(0, op));
+    out = grown;
+    outCap = next;
+  };
+
+  const emitLiterals = (start: number, count: number): void => {
+    let lp = start;
+    let rem = count;
+    while (rem > 0) {
+      const chunk = rem > MAX_LIT_LEN ? MAX_LIT_LEN : rem;
+      if (op + chunk + 3 > outCap) grow(chunk + 3);
+      if (chunk <= 32) {
+        out[op++] = chunk - 1;
+        const end = lp + chunk;
+        const end4 = end - 3;
+        while (lp < end4) {
+          out[op] = src[lp];
+          out[op + 1] = src[lp + 1];
+          out[op + 2] = src[lp + 2];
+          out[op + 3] = src[lp + 3];
+          op += 4;
+          lp += 4;
+        }
+        while (lp < end) out[op++] = src[lp++];
+      } else {
+        if (chunk <= 288) {
+          out[op++] = 0x20;
+          out[op++] = chunk - 0x21;
+        } else {
+          const m = chunk - 0x121;
+          out[op++] = 0x21;
+          out[op++] = (m >>> 8) & 0xff;
+          out[op++] = m & 0xff;
+        }
+        out.set(src.subarray(lp, lp + chunk), op);
+        op += chunk;
+        lp += chunk;
+      }
+      rem -= chunk;
+    }
+  };
+
+  // Advance O(1) epoch so stale entries from previous calls fall below `epoch`
+  if (_epoch + n + 2 > 0x7fffffff) {
+    _head.fill(0);
+    _epoch = 1;
+  }
+  const epoch = _epoch;
+  _epoch = epoch + n + 1;
+
+  const head = _head;
+  const prev = _prev;
+  const srcView = new DataView(src.buffer, src.byteOffset, src.byteLength);
+  const nMinus3 = n - 3;
 
   let pos = 0;
   let litStart = 0;
@@ -152,46 +117,60 @@ export function compressSlugBlock(src: Uint8Array, appendTerminator = false): Ui
     let bestLen = 0;
     let bestDist = 0;
 
-    if (pos + 4 <= n) {
-      const h = hash4(src, pos);
-      let cand = head[h];
-      prev[pos] = cand;
-      head[h] = pos;
+    if (pos < nMinus3) {
+      const v4 = srcView.getUint32(pos, true);
+      const h = (Math.imul(v4, 0x9e3779b1) >>> (32 - HASH_BITS)) & HASH_MASK;
 
-      const minPos = pos - MAX_DIST;
-      const maxLen = Math.min(MAX_MATCH_LEN, n - pos);
-      const b0 = src[pos];
-      const b1 = src[pos + 1];
-      const b2 = src[pos + 2];
-      const b3 = src[pos + 3];
+      let cand = head[h] - epoch;
+      prev[pos & PREV_MASK] = cand;
+      head[h] = pos + epoch;
 
-      let steps = 0;
-      while (cand >= minPos && cand >= 0 && steps < MAX_CHAIN) {
-        steps++;
-        // Quick 4-byte + bestLen-tail check
-        if (
-          src[cand] === b0 &&
-          src[cand + 1] === b1 &&
-          src[cand + 2] === b2 &&
-          src[cand + 3] === b3 &&
-          (bestLen < 4 || src[cand + bestLen] === src[pos + bestLen])
-        ) {
-          let mlen = 4;
-          while (mlen < maxLen && src[cand + mlen] === src[pos + mlen]) {
-            mlen++;
-          }
-          const dist = pos - cand;
-          // Prefer match if strictly longer, or same length with 1-byte dist instead of 2-byte
+      if (cand >= 0) {
+        const minPos = pos > MAX_DIST ? pos - MAX_DIST : 0;
+        const maxLen = n - pos < MAX_MATCH_LEN ? n - pos : MAX_MATCH_LEN;
+        const maxLen8 = maxLen - 7;
+        const maxLen4 = maxLen - 3;
+        let tailByte = src[pos + 3];
+        let steps = 0;
+
+        while (cand >= minPos && steps < MAX_CHAIN) {
+          steps++;
+          // Tail-byte check first when bestLen >= 4 rejects non-improving candidates in 1 load;
+          // 32-bit head compare checks the first 4 bytes in a single unboxed load.
           if (
-            mlen > bestLen ||
-            (mlen === bestLen && dist <= 256 && bestDist > 256)
+            (bestLen < 4 || src[cand + bestLen] === tailByte) &&
+            srcView.getUint32(cand, true) === v4
           ) {
-            bestLen = mlen;
-            bestDist = dist;
-            if (bestLen >= maxLen || bestLen >= 256) break;
+            let mlen = 4;
+            while (
+              mlen < maxLen8 &&
+              srcView.getBigUint64(cand + mlen, true) === srcView.getBigUint64(pos + mlen, true)
+            ) {
+              mlen += 8;
+            }
+            if (
+              mlen < maxLen4 &&
+              srcView.getUint32(cand + mlen, true) === srcView.getUint32(pos + mlen, true)
+            ) {
+              mlen += 4;
+            }
+            while (mlen < maxLen && src[cand + mlen] === src[pos + mlen]) {
+              mlen++;
+            }
+            const dist = pos - cand;
+            if (mlen > bestLen || (mlen === bestLen && dist <= 256 && bestDist > 256)) {
+              bestLen = mlen;
+              bestDist = dist;
+              if (bestLen >= maxLen || bestLen >= 256) break;
+              tailByte = src[pos + bestLen];
+            }
           }
+          // `prev[pos & PREV_MASK]` just overwrote `(pos - MAX_DIST)`'s slot; cand === 0 also has no predecessor.
+          if (cand <= minPos) break;
+          const nextCand = prev[cand & PREV_MASK];
+          if (nextCand >= cand) break;
+          cand = nextCand;
         }
-        cand = prev[cand];
       }
     }
 
@@ -199,17 +178,54 @@ export function compressSlugBlock(src: Uint8Array, appendTerminator = false): Ui
     const minUseful = bestDist <= 256 ? 4 : 5;
     if (bestLen >= minUseful) {
       if (pos > litStart) {
-        emitLiterals(out, src, litStart, pos - litStart);
+        emitLiterals(litStart, pos - litStart);
       }
-      emitMatch(out, bestLen, bestDist);
+
+      if (op + 5 > outCap) grow(5);
+      const d = bestDist - 1;
+      if (bestDist <= 256) {
+        if (bestLen <= 35) {
+          out[op++] = 0x40 | (bestLen - 4);
+          out[op++] = d;
+        } else if (bestLen <= 291) {
+          out[op++] = 0x60;
+          out[op++] = bestLen - 0x24;
+          out[op++] = d;
+        } else {
+          const m = bestLen - 0x124;
+          out[op++] = 0x61;
+          out[op++] = (m >>> 8) & 0xff;
+          out[op++] = m & 0xff;
+          out[op++] = d;
+        }
+      } else {
+        if (bestLen <= 35) {
+          out[op++] = 0x80 | (bestLen - 4);
+          out[op++] = (d >>> 8) & 0xff;
+          out[op++] = d & 0xff;
+        } else if (bestLen <= 291) {
+          out[op++] = 0xa0;
+          out[op++] = bestLen - 0x24;
+          out[op++] = (d >>> 8) & 0xff;
+          out[op++] = d & 0xff;
+        } else {
+          const m = bestLen - 0x124;
+          out[op++] = 0xa1;
+          out[op++] = (m >>> 8) & 0xff;
+          out[op++] = m & 0xff;
+          out[op++] = (d >>> 8) & 0xff;
+          out[op++] = d & 0xff;
+        }
+      }
 
       // Insert skipped positions into hash chains (capped for long RLE runs so O(n) stays fast!)
-      const insertEnd = Math.min(pos + bestLen, n - 3);
-      const insertLimit = Math.min(insertEnd, pos + 64);
+      const insertEnd = pos + bestLen < nMinus3 ? pos + bestLen : nMinus3;
+      const insertLimit = pos + 64 < insertEnd ? pos + 64 : insertEnd;
       for (let p = pos + 1; p < insertLimit; p++) {
-        const h = hash4(src, p);
-        prev[p] = head[h];
-        head[h] = p;
+        const v4 = srcView.getUint32(p, true);
+        const h = (Math.imul(v4, 0x9e3779b1) >>> (32 - HASH_BITS)) & HASH_MASK;
+        prev[p & PREV_MASK] = head[h] - epoch;
+        head[h] = p + epoch;
       }
       pos += bestLen;
       litStart = pos;
@@ -219,10 +235,11 @@ export function compressSlugBlock(src: Uint8Array, appendTerminator = false): Ui
   }
 
   if (n > litStart) {
-    emitLiterals(out, src, litStart, n - litStart);
+    emitLiterals(litStart, n - litStart);
   }
   if (appendTerminator) {
-    out.pushByte(0xc0);
+    if (op + 1 > outCap) grow(1);
+    out[op++] = 0xc0;
   }
-  return out.finish();
+  return op === outCap ? out : out.slice(0, op);
 }

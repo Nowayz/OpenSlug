@@ -545,51 +545,120 @@ export function encodeSlugFont(
 
   // 6f. Horizontal kerning (`+0x38`) & Vertical kerning (`+0x3C`) with slice deduplication (`sub_140003550`)
   const serializeKernAxis = (
-    extract: (g: FontGlyphEncodeRecord) => Array<{ other: number; value: number }> | undefined,
+    isVertical: boolean,
     headerRelOff: number
   ): Uint32Array => {
     const packed = new Uint32Array(glyphCount);
-    const allEntries: Array<{ other: number; value: number }> = [];
-    const sliceMap = new Map<string, number>();
+    const allOther: number[] = [];
+    const allVal: number[] = [];
+    const allQuant: number[] = [];
+    const hashBuckets = new Map<number, number[]>(); // hash -> list of packed `(cnt << 20) | start`
 
     for (let i = 0; i < glyphCount; i++) {
-      const list = extract(input.glyphs[i]);
-      if (!list || list.length === 0) continue;
-      const sorted = list.slice().sort((a, b) => a.other - b.other);
-      const cnt = Math.min(4095, sorted.length);
-      // Key for exact slice deduplication across glyphs
-      let key = '';
+      const g = input.glyphs[i];
+      const rawH = isVertical ? undefined : g.kerning;
+      const rawV = isVertical ? g.verticalKerning : undefined;
+      const rawLen = isVertical ? (rawV ? rawV.length : 0) : (rawH ? rawH.length : 0);
+      if (rawLen === 0) continue;
+
+      // Sort by target glyph ID without allocating wrapper objects when already sorted
+      const cnt = rawLen < 4095 ? rawLen : 4095;
+      let sortedOther: Int32Array;
+      let sortedVal: Float32Array;
+      let sortedQuant: Int32Array;
+      if (isVertical) {
+        const list = rawV!;
+        let inOrder = true;
+        for (let k = 1; k < rawLen; k++) {
+          if (list[k].bottomGlyph < list[k - 1].bottomGlyph) { inOrder = false; break; }
+        }
+        const src = inOrder ? list : list.slice().sort((a, b) => a.bottomGlyph - b.bottomGlyph);
+        sortedOther = new Int32Array(cnt);
+        sortedVal = new Float32Array(cnt);
+        sortedQuant = new Int32Array(cnt);
+        for (let k = 0; k < cnt; k++) {
+          sortedOther[k] = src[k].bottomGlyph;
+          sortedVal[k] = src[k].value;
+          sortedQuant[k] = Math.round(src[k].value * 1e6);
+        }
+      } else {
+        const list = rawH!;
+        let inOrder = true;
+        for (let k = 1; k < rawLen; k++) {
+          if (list[k].rightGlyph < list[k - 1].rightGlyph) { inOrder = false; break; }
+        }
+        const src = inOrder ? list : list.slice().sort((a, b) => a.rightGlyph - b.rightGlyph);
+        sortedOther = new Int32Array(cnt);
+        sortedVal = new Float32Array(cnt);
+        sortedQuant = new Int32Array(cnt);
+        for (let k = 0; k < cnt; k++) {
+          sortedOther[k] = src[k].rightGlyph;
+          sortedVal[k] = src[k].value;
+          sortedQuant[k] = Math.round(src[k].value * 1e6);
+        }
+      }
+
+      // Hash slice without string concatenation; verify exact equality on bucket hit
+      let h = (0x811c9dc5 ^ cnt) >>> 0;
       for (let k = 0; k < cnt; k++) {
-        key += `${sorted[k].other}:${Math.round(sorted[k].value * 1e6)},`;
+        h = Math.imul(h ^ sortedOther[k], 0x01000193) >>> 0;
+        h = Math.imul(h ^ sortedQuant[k], 0x01000193) >>> 0;
       }
-      let start = sliceMap.get(key);
-      if (start === undefined) {
-        start = allEntries.length;
-        sliceMap.set(key, start);
-        for (let k = 0; k < cnt; k++) allEntries.push(sorted[k]);
+
+      let foundStart = -1;
+      let bucket = hashBuckets.get(h);
+      if (bucket) {
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const entry = bucket[bi];
+          if ((entry >>> 20) !== cnt) continue;
+          const s = entry & 0x000fffff;
+          let eq = true;
+          for (let k = 0; k < cnt; k++) {
+            if (allOther[s + k] !== sortedOther[k] || allQuant[s + k] !== sortedQuant[k]) {
+              eq = false;
+              break;
+            }
+          }
+          if (eq) {
+            foundStart = s;
+            break;
+          }
+        }
       }
-      packed[i] = ((cnt << 20) | (start & 0x000fffff)) >>> 0;
+
+      if (foundStart < 0) {
+        foundStart = allOther.length;
+        for (let k = 0; k < cnt; k++) {
+          allOther.push(sortedOther[k]);
+          allVal.push(sortedVal[k]);
+          allQuant.push(sortedQuant[k]);
+        }
+        const entry = ((cnt << 20) | (foundStart & 0x000fffff)) >>> 0;
+        if (!bucket) {
+          bucket = [entry];
+          hashBuckets.set(h, bucket);
+        } else {
+          bucket.push(entry);
+        }
+        packed[i] = entry;
+      } else {
+        packed[i] = ((cnt << 20) | (foundStart & 0x000fffff)) >>> 0;
+      }
     }
 
-    if (allEntries.length > 0) {
+    if (allOther.length > 0) {
       const abs = bb.align(4);
-      for (const e of allEntries) {
-        bb.writeU32(e.other);
-        bb.writeF32(e.value);
+      for (let k = 0; k < allOther.length; k++) {
+        bb.writeU32(allOther[k]);
+        bb.writeF32(allVal[k]);
       }
       bb.patchU32(base + headerRelOff, abs - base);
     }
     return packed;
   };
 
-  const kernPacked = serializeKernAxis(
-    (g) => g.kerning?.map((k) => ({ other: k.rightGlyph, value: k.value })),
-    0x38
-  );
-  const vkernPacked = serializeKernAxis(
-    (g) => g.verticalKerning?.map((k) => ({ other: k.bottomGlyph, value: k.value })),
-    0x3c
-  );
+  const kernPacked = serializeKernAxis(false, 0x38);
+  const vkernPacked = serializeKernAxis(true, 0x3c);
 
   // 6g. OpenType contextual/ligature sequence table (`+0x40`)
   const seqPacked = new Uint32Array(glyphCount);

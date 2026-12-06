@@ -269,6 +269,12 @@ function buildContoursFromTrueTypePoints(
   return contours;
 }
 
+// Reusable scratch buffers for `readGlyfRaw` simple-glyph decoding (synchronous)
+let _fcGlyfCap = 256;
+let _fcGlyfFlags = new Uint8Array(_fcGlyfCap);
+let _fcGlyfXs = new Int32Array(_fcGlyfCap);
+let _fcGlyfYs = new Int32Array(_fcGlyfCap);
+
 function readGlyfRaw(
   bytes: Uint8Array,
   view: DataView,
@@ -291,14 +297,22 @@ function readGlyfRaw(
   const numContours = view.getInt16(off, false);
 
   if (numContours > 0) {
-    const endPts: number[] = [];
-    for (let i = 0; i < numContours; i++) endPts.push(view.getUint16(off + 10 + i * 2, false));
-    const numPts = endPts[endPts.length - 1] + 1;
+    const endPts: number[] = new Array(numContours);
+    for (let i = 0; i < numContours; i++) endPts[i] = view.getUint16(off + 10 + i * 2, false);
+    const numPts = endPts[numContours - 1] + 1;
     let p = off + 10 + numContours * 2;
     const instrLen = view.getUint16(p, false);
     p += 2 + instrLen;
 
-    const flags = new Uint8Array(numPts);
+    if (numPts > _fcGlyfCap) {
+      let next = _fcGlyfCap * 2;
+      while (next < numPts) next *= 2;
+      _fcGlyfFlags = new Uint8Array(next);
+      _fcGlyfXs = new Int32Array(next);
+      _fcGlyfYs = new Int32Array(next);
+      _fcGlyfCap = next;
+    }
+    const flags = _fcGlyfFlags;
     for (let i = 0; i < numPts; i++) {
       const f = bytes[p++];
       flags[i] = f;
@@ -308,7 +322,7 @@ function readGlyfRaw(
       }
     }
 
-    const xs = new Int32Array(numPts);
+    const xs = _fcGlyfXs;
     let x = 0;
     for (let i = 0; i < numPts; i++) {
       const f = flags[i];
@@ -322,7 +336,7 @@ function readGlyfRaw(
       xs[i] = x;
     }
 
-    const ys = new Int32Array(numPts);
+    const ys = _fcGlyfYs;
     let y = 0;
     for (let i = 0; i < numPts; i++) {
       const f = flags[i];

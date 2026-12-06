@@ -163,6 +163,21 @@ interface RawPoint {
   onCurve: boolean;
 }
 
+// Reusable scratch buffers for `extractGlyphContours` simple-glyph decoding (synchronous)
+let _ttfPtCap = 256;
+let _ttfFlags = new Uint8Array(_ttfPtCap);
+let _ttfXs = new Int32Array(_ttfPtCap);
+let _ttfYs = new Int32Array(_ttfPtCap);
+function ensureTtfPtScratch(need: number): void {
+  if (need <= _ttfPtCap) return;
+  let next = _ttfPtCap * 2;
+  while (next < need) next *= 2;
+  _ttfFlags = new Uint8Array(next);
+  _ttfXs = new Int32Array(next);
+  _ttfYs = new Int32Array(next);
+  _ttfPtCap = next;
+}
+
 function extractGlyphContours(
   view: DataView,
   glyfOff: number,
@@ -181,18 +196,18 @@ function extractGlyphContours(
   const invEm = 1 / unitsPerEm;
 
   if (numberOfContours >= 0) {
-    // Simple glyph
-    const endPts: number[] = [];
-    for (let i = 0; i < numberOfContours; i++) {
-      endPts.push(view.getUint16(off + 10 + i * 2, false));
-    }
     if (numberOfContours === 0) return [];
+    const endPts = new Uint16Array(numberOfContours);
+    for (let i = 0; i < numberOfContours; i++) {
+      endPts[i] = view.getUint16(off + 10 + i * 2, false);
+    }
     const numPoints = endPts[numberOfContours - 1] + 1;
     let p = off + 10 + numberOfContours * 2;
     const instructionLength = view.getUint16(p, false);
     p += 2 + instructionLength;
 
-    const flags = new Uint8Array(numPoints);
+    ensureTtfPtScratch(numPoints);
+    const flags = _ttfFlags;
     for (let i = 0; i < numPoints; ) {
       const f = view.getUint8(p++);
       flags[i++] = f;
@@ -202,7 +217,7 @@ function extractGlyphContours(
       }
     }
 
-    const xs = new Int32Array(numPoints);
+    const xs = _ttfXs;
     let curX = 0;
     for (let i = 0; i < numPoints; i++) {
       const f = flags[i];
@@ -216,7 +231,7 @@ function extractGlyphContours(
       xs[i] = curX;
     }
 
-    const ys = new Int32Array(numPoints);
+    const ys = _ttfYs;
     let curY = 0;
     for (let i = 0; i < numPoints; i++) {
       const f = flags[i];
@@ -234,12 +249,17 @@ function extractGlyphContours(
     let cStart = 0;
     for (let c = 0; c < numberOfContours; c++) {
       const cEnd = endPts[c];
-      const pts: RawPoint[] = [];
-      for (let i = cStart; i <= cEnd; i++) {
-        pts.push({ x: xs[i] * invEm, y: ys[i] * invEm, onCurve: (flags[i] & 1) !== 0 });
+      const len = cEnd - cStart + 1;
+      if (len < 2) {
+        cStart = cEnd + 1;
+        continue;
+      }
+      const pts: RawPoint[] = new Array(len);
+      for (let i = 0; i < len; i++) {
+        const si = cStart + i;
+        pts[i] = { x: xs[si] * invEm, y: ys[si] * invEm, onCurve: (flags[si] & 1) !== 0 };
       }
       cStart = cEnd + 1;
-      if (pts.length < 2) continue;
 
       const curves = trueTypePointsToQuadraticCurves(pts);
       if (curves.length > 0) contours.push({ curves });
