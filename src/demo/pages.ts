@@ -1356,7 +1356,7 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
         kind: 'text',
         text: renderer.createText(
           arial,
-          `Compiled live from openslug-mascot.svg → .slug v7.6 (${(st.outputBytes / 1024).toFixed(1)} KiB) · ${st.shapeCount} shapes · ${st.meshTriangleCount} direct-stroke tris · 32 linear & radial gradients · Press F for 6-gon hulls or T for theme`,
+          `Compiled live from openslug-mascot.svg → .slug v7.6 (${(st.outputBytes / 1024).toFixed(1)} KiB) · ${st.shapeCount} shapes · ${st.meshTriangleCount} direct-stroke tris · 19 linear & radial gradients · Press F for 6-gon hulls or T for theme`,
           {
             fontSize: 13.5,
             align: 'center',

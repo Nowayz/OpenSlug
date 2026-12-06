@@ -1,318 +1,163 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" width="640" height="480">
   <defs>
-    <!-- Soft multi-step translucent ground shadow (concentric radial gradients fading to 0 for both light & dark themes) -->
-    <radialGradient id="g-shadow-outer" gradientUnits="userSpaceOnUse" cx="332" cy="378" r="204">
-      <stop offset="0%" stop-color="#0e1738" stop-opacity="0.07"/>
-      <stop offset="100%" stop-color="#0e1738" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="g-shadow-mid" gradientUnits="userSpaceOnUse" cx="338" cy="376" r="164">
-      <stop offset="0%" stop-color="#0b1330" stop-opacity="0.11"/>
-      <stop offset="100%" stop-color="#0b1330" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="g-shadow-core" gradientUnits="userSpaceOnUse" cx="344" cy="374" r="130">
-      <stop offset="0%" stop-color="#080e26" stop-opacity="0.19"/>
-      <stop offset="100%" stop-color="#080e26" stop-opacity="0"/>
-    </radialGradient>
-
-    <!-- Iridescent shimmering Bezier slime / vector trail -->
-    <linearGradient id="g-trail-fill" gradientUnits="userSpaceOnUse" x1="52" y1="370" x2="276" y2="370">
-      <stop offset="0%" stop-color="#60f5e6" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#3ae8d4" stop-opacity="0.60"/>
+    <!-- Flipped Quadratic Bezier Track & Bottom Apex Diamond gradients (vibrant sunlit gold) -->
+    <linearGradient id="g-bezier-curve" gradientUnits="userSpaceOnUse" x1="44" y1="264" x2="596" y2="224">
+      <stop offset="0%" stop-color="#ffaa2b"/>
+      <stop offset="100%" stop-color="#ffe852"/>
     </linearGradient>
-    <linearGradient id="g-trail-irid" gradientUnits="userSpaceOnUse" x1="74" y1="364" x2="246" y2="376">
-      <stop offset="0%" stop-color="#bc9eff" stop-opacity="0.30"/>
-      <stop offset="100%" stop-color="#a8fff5" stop-opacity="0.62"/>
-    </linearGradient>
-    <linearGradient id="g-trail-glint" gradientUnits="userSpaceOnUse" x1="94" y1="366" x2="224" y2="369">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.76"/>
-      <stop offset="100%" stop-color="#d8fffa" stop-opacity="0.06"/>
+    <linearGradient id="g-bezier-diamond" gradientUnits="userSpaceOnUse" x1="328" y1="423" x2="328" y2="453">
+      <stop offset="0%" stop-color="#fff48f"/>
+      <stop offset="100%" stop-color="#ffaa2b"/>
     </linearGradient>
 
-    <!-- Far (back) eyestalk & far oral palp (harmonious deeper ocean-teal for natural 3/4 depth) -->
-    <linearGradient id="g-stalk-far" gradientUnits="userSpaceOnUse" x1="498" y1="78" x2="468" y2="196">
+    <!-- Far (back) eyestalk -->
+    <linearGradient id="g-stalk-far" gradientUnits="userSpaceOnUse" x1="472.3" y1="38.8" x2="446.6" y2="154.4">
       <stop offset="0%" stop-color="#30e6cd"/>
       <stop offset="100%" stop-color="#1f92d1"/>
     </linearGradient>
-    <linearGradient id="g-palp-far" gradientUnits="userSpaceOnUse" x1="506" y1="274" x2="534" y2="292">
-      <stop offset="0%" stop-color="#24a5d6"/>
-      <stop offset="100%" stop-color="#ff9970"/>
+
+    <!-- Vivid rose-coral foot mantle contrasting cleanly against the sunlit-gold Bezier curve -->
+    <linearGradient id="g-foot-fill" gradientUnits="userSpaceOnUse" x1="144.8" y1="299.0" x2="446.6" y2="294.3">
+      <stop offset="0%" stop-color="#ff4f76"/>
+      <stop offset="100%" stop-color="#ff786b"/>
     </linearGradient>
 
-    <!-- Lower muscular foot / undulating sunset-coral mantle skirt -->
-    <linearGradient id="g-foot-fill" gradientUnits="userSpaceOnUse" x1="140" y1="358" x2="474" y2="354">
-      <stop offset="0%" stop-color="#ff6961"/>
-      <stop offset="100%" stop-color="#ffc355"/>
-    </linearGradient>
-
-    <!-- Main plump sculpted body (bioluminescent aqua-teal to cobalt-indigo) -->
-    <linearGradient id="g-body-base" gradientUnits="userSpaceOnUse" x1="454" y1="140" x2="188" y2="362">
+    <!-- Main plump sculpted body & broad low-frequency volume shading -->
+    <linearGradient id="g-body-base" gradientUnits="userSpaceOnUse" x1="433.7" y1="107.0" x2="189.0" y2="317.0">
       <stop offset="0%" stop-color="#34f2d1"/>
       <stop offset="100%" stop-color="#1b54d1"/>
     </linearGradient>
-    <!-- Lower belly ambient 3D volume shadow -->
-    <linearGradient id="g-belly-shade" gradientUnits="userSpaceOnUse" x1="310" y1="360" x2="310" y2="310">
+    <linearGradient id="g-belly-shade" gradientUnits="userSpaceOnUse" x1="301.2" y1="329.5" x2="301.2" y2="283.5">
       <stop offset="0%" stop-color="#0e2269" stop-opacity="0.52"/>
       <stop offset="100%" stop-color="#1b54d1" stop-opacity="0"/>
     </linearGradient>
-    <!-- Warm coral bounce light reflected onto lower belly rim from foot skirt -->
-    <linearGradient id="g-belly-bounce" gradientUnits="userSpaceOnUse" x1="312" y1="362" x2="312" y2="338">
-      <stop offset="0%" stop-color="#ffba6e" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="#ffba6e" stop-opacity="0"/>
+    <linearGradient id="g-belly-bounce" gradientUnits="userSpaceOnUse" x1="303.0" y1="331.4" x2="303.0" y2="309.3">
+      <stop offset="0%" stop-color="#ff99a8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#ff99a8" stop-opacity="0"/>
     </linearGradient>
-    <!-- Upper dorsal bioluminescent mint-aqua glow -->
-    <linearGradient id="g-dorsal-glow" gradientUnits="userSpaceOnUse" x1="360" y1="184" x2="350" y2="274">
+    <linearGradient id="g-dorsal-glow" gradientUnits="userSpaceOnUse" x1="347.2" y1="163.5" x2="338.0" y2="250.0">
       <stop offset="0%" stop-color="#9effec" stop-opacity="0.46"/>
       <stop offset="100%" stop-color="#34f2d1" stop-opacity="0"/>
     </linearGradient>
-    <!-- Near eyestalk upper luminous glow -->
-    <linearGradient id="g-stalk-near-glow" gradientUnits="userSpaceOnUse" x1="422" y1="78" x2="422" y2="174">
-      <stop offset="0%" stop-color="#8affea" stop-opacity="0.46"/>
-      <stop offset="100%" stop-color="#34f2d1" stop-opacity="0"/>
-    </linearGradient>
-    <!-- Warm golden subsurface chest/core glow (fully contained circle) -->
-    <radialGradient id="g-core-glow" gradientUnits="userSpaceOnUse" cx="430" cy="264" r="56">
+    <radialGradient id="g-core-glow" gradientUnits="userSpaceOnUse" cx="411.6" cy="223.7" r="49.7">
       <stop offset="0%" stop-color="#ffea94" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="#34f2d1" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Stylized organic dorsal wave ribbons & glowing jewel spots -->
-    <linearGradient id="g-wave-gold" gradientUnits="userSpaceOnUse" x1="358" y1="238" x2="244" y2="288">
+    <!-- Clean bold dorsal markings & single broad dorsal gloss highlight -->
+    <linearGradient id="g-wave-gold" gradientUnits="userSpaceOnUse" x1="345.4" y1="215.8" x2="240.5" y2="261.3">
       <stop offset="0%" stop-color="#ffe873"/>
       <stop offset="100%" stop-color="#ff8352"/>
     </linearGradient>
-    <linearGradient id="g-wave-violet" gradientUnits="userSpaceOnUse" x1="292" y1="294" x2="192" y2="330">
+    <linearGradient id="g-wave-violet" gradientUnits="userSpaceOnUse" x1="284.6" y1="270.6" x2="192.6" y2="290.4">
       <stop offset="0%" stop-color="#80f8ff"/>
       <stop offset="100%" stop-color="#7c73ff"/>
     </linearGradient>
-    <linearGradient id="g-spot-gold" gradientUnits="userSpaceOnUse" x1="348" y1="264" x2="374" y2="292">
+    <linearGradient id="g-spot-gold" gradientUnits="userSpaceOnUse" x1="336.2" y1="241.0" x2="361.9" y2="265.0">
       <stop offset="0%" stop-color="#fff299"/>
       <stop offset="100%" stop-color="#ff924a"/>
     </linearGradient>
-    <linearGradient id="g-spot-mint" gradientUnits="userSpaceOnUse" x1="373" y1="234" x2="391" y2="254">
-      <stop offset="0%" stop-color="#fff6b3"/>
-      <stop offset="100%" stop-color="#58f5da"/>
-    </linearGradient>
-    <linearGradient id="g-spot-coral" gradientUnits="userSpaceOnUse" x1="305" y1="286" x2="327" y2="309">
+    <linearGradient id="g-spot-coral" gradientUnits="userSpaceOnUse" x1="295.7" y1="263.4" x2="317.8" y2="284.8">
       <stop offset="0%" stop-color="#ffd570"/>
       <stop offset="100%" stop-color="#ff6e66"/>
     </linearGradient>
-
-    <!-- Glossy wet specular highlight ribbons -->
-    <linearGradient id="g-spec-back" gradientUnits="userSpaceOnUse" x1="312" y1="198" x2="312" y2="228">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.82"/>
+    <linearGradient id="g-spec-back" gradientUnits="userSpaceOnUse" x1="303.0" y1="182.3" x2="303.0" y2="211.8">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.80"/>
       <stop offset="100%" stop-color="#ccfff8" stop-opacity="0.06"/>
-    </linearGradient>
-    <linearGradient id="g-spec-head" gradientUnits="userSpaceOnUse" x1="470" y1="186" x2="490" y2="214">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.74"/>
-      <stop offset="100%" stop-color="#ccfff8" stop-opacity="0.05"/>
-    </linearGradient>
-    <linearGradient id="g-spec-stalk" gradientUnits="userSpaceOnUse" x1="414" y1="134" x2="414" y2="176">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.62"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
-    </linearGradient>
-    <linearGradient id="g-spec-tail" gradientUnits="userSpaceOnUse" x1="196" y1="286" x2="184" y2="318">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
-      <stop offset="100%" stop-color="#ccfff8" stop-opacity="0.05"/>
     </linearGradient>
 
     <!-- Expressive glossy eyes (sclera & vibrant sapphire-to-midnight iris) -->
-    <radialGradient id="g-sclera-far" gradientUnits="userSpaceOnUse" cx="494" cy="96" r="26">
+    <radialGradient id="g-sclera-far" gradientUnits="userSpaceOnUse" cx="470.5" cy="57.6" r="23.9">
       <stop offset="0%" stop-color="#ffffff"/>
       <stop offset="100%" stop-color="#d2e2f7"/>
     </radialGradient>
-    <radialGradient id="g-iris-far" gradientUnits="userSpaceOnUse" cx="504" cy="108" r="15">
+    <radialGradient id="g-iris-far" gradientUnits="userSpaceOnUse" cx="479.2" cy="67.8" r="13.8">
       <stop offset="0%" stop-color="#38bdff"/>
       <stop offset="100%" stop-color="#0d1b57"/>
     </radialGradient>
-    <radialGradient id="g-sclera-near" gradientUnits="userSpaceOnUse" cx="420" cy="100" r="30">
+    <radialGradient id="g-sclera-near" gradientUnits="userSpaceOnUse" cx="402.4" cy="71.3" r="27.6">
       <stop offset="0%" stop-color="#ffffff"/>
       <stop offset="100%" stop-color="#d8e8fa"/>
     </radialGradient>
-    <radialGradient id="g-iris-near" gradientUnits="userSpaceOnUse" cx="433" cy="113" r="17.5">
+    <radialGradient id="g-iris-near" gradientUnits="userSpaceOnUse" cx="413.5" cy="82.4" r="16.1">
       <stop offset="0%" stop-color="#40c4ff"/>
       <stop offset="100%" stop-color="#0c1b5c"/>
     </radialGradient>
 
-    <!-- Rosy-coral cheek blush & near oral palp -->
-    <radialGradient id="g-blush" gradientUnits="userSpaceOnUse" cx="462" cy="272" r="20">
-      <stop offset="0%" stop-color="#ff6e8e" stop-opacity="0.58"/>
+    <!-- Soft rosy-coral cheek blush -->
+    <radialGradient id="g-blush" gradientUnits="userSpaceOnUse" cx="441.0" cy="221.0" r="20.2">
+      <stop offset="0%" stop-color="#ff6e8e" stop-opacity="0.56"/>
       <stop offset="100%" stop-color="#ff6e8e" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="g-palp-near" gradientUnits="userSpaceOnUse" x1="474" y1="292" x2="504" y2="315">
-      <stop offset="0%" stop-color="#2fe6cb"/>
-      <stop offset="100%" stop-color="#ffa370"/>
-    </linearGradient>
-
-    <!-- Floating vector sparkles -->
-    <linearGradient id="g-sparkle-gold" gradientUnits="userSpaceOnUse" x1="556" y1="122" x2="556" y2="166">
-      <stop offset="0%" stop-color="#fff59e"/>
-      <stop offset="100%" stop-color="#ff924a"/>
-    </linearGradient>
-    <linearGradient id="g-sparkle-aqua" gradientUnits="userSpaceOnUse" x1="348" y1="108" x2="348" y2="136">
-      <stop offset="0%" stop-color="#b8fff7"/>
-      <stop offset="100%" stop-color="#38c4ff"/>
-    </linearGradient>
   </defs>
 
-  <!-- 1. Soft multi-step translucent ground shadow -->
-  <g id="ground-shadow">
-    <ellipse cx="332" cy="378" rx="204" ry="23" fill="url(#g-shadow-outer)"/>
-    <ellipse cx="338" cy="376" rx="164" ry="15" fill="url(#g-shadow-mid)"/>
-    <ellipse cx="344" cy="374" rx="130" ry="9.5" fill="url(#g-shadow-core)"/>
+  <!-- 1. Flipped Quadratic Bezier Curve & Control Polygon underneath Sluggy (P0=(44,264), P1=(328,438), P2=(596,224)) -->
+  <g id="bezier-curve-track">
+    <!-- Crisp high-contrast black-stroked dashed tangent control arms (P0 -> P1 -> P2) with subtle dark-mode inner filament -->
+    <polyline points="44,264 328,438 596,224" fill="none" stroke="#0d1426" stroke-width="6.2" stroke-dasharray="12 9" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="44,264 328,438 596,224" fill="none" stroke="#78d5f2" stroke-width="2.0" stroke-opacity="0.72" stroke-dasharray="12 9" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Bold black-stroked quadratic Bezier ribbon (exact +-6.0px offset of M 44,264 Q 328,438 596,224) -->
+    <path d="M 47.1,258.9 C 141.0,316.4 233.0,341.6 323.6,335.0 C 414.1,328.5 503.6,290.1 592.3,219.3 L 599.7,228.7 C 509.7,300.6 417.9,340.2 324.4,347.0 C 231.0,353.8 136.4,327.6 40.9,269.1 Z" fill="url(#g-bezier-curve)" stroke="#0d1426" stroke-width="4.6" stroke-linejoin="round"/>
+
+    <!-- Bold black-stroked on-curve endpoint circles (P0 & P2) -->
+    <circle cx="44" cy="264" r="12" fill="#ffffff" stroke="#0d1426" stroke-width="5"/>
+    <circle cx="596" cy="224" r="12" fill="#ffffff" stroke="#0d1426" stroke-width="5"/>
+
+    <!-- Bold black-stroked golden off-curve diamond control handle at bottom apex P1=(328,438) -->
+    <polygon points="328,423 343,438 328,453 313,438" fill="url(#g-bezier-diamond)" stroke="#0d1426" stroke-width="5" stroke-linejoin="round"/>
   </g>
 
-  <!-- 2. Glossy iridescent shimmer trail + crisp quadratic Bezier guide curve & control handles -->
-  <g id="bezier-trail">
-    <!-- Main translucent iridescent shimmer ribbon -->
-    <path d="M 52,372 C 84,356 126,358 166,354 C 206,350 242,357 276,364 C 282,372 270,381 246,381 C 206,381 168,386 124,383 C 90,380 64,379 52,372 Z" fill="url(#g-trail-fill)"/>
-    <!-- Secondary iridescent violet-aqua sheen wave -->
-    <path d="M 74,371 C 106,362 150,362 188,360 C 216,359 238,363 250,369 C 242,376 216,377 186,377 C 148,377 106,378 74,371 Z" fill="url(#g-trail-irid)"/>
-    <!-- Crisp glassy specular glint ribbon & top edge shimmer -->
-    <path d="M 94,368 C 132,363 180,363 224,366 C 194,370 134,372 94,368 Z" fill="url(#g-trail-glint)"/>
-    <path d="M 70,365 C 102,358 140,358 176,356" fill="none" stroke="#b6fff7" stroke-width="1.8" stroke-opacity="0.52" stroke-linecap="round"/>
-
-    <!-- Subtle Bezier control polygon tangent arms (P0 -> P1 -> P2) -->
-    <polyline points="56,374 100,324 144,366" fill="none" stroke="#5cf2df" stroke-width="1.6" stroke-opacity="0.64" stroke-dasharray="3.5 3.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <!-- Dashed quadratic Bezier guide curve -->
-    <path d="M 56,374 Q 100,324 144,366" fill="none" stroke="#ffd566" stroke-width="2.6" stroke-opacity="0.95" stroke-dasharray="5.5 4.5" stroke-linecap="round"/>
-    <!-- Bezier on-curve endpoints & off-curve golden diamond control handle -->
-    <circle cx="56" cy="374" r="4.4" fill="#ffffff" stroke="#1b54d1" stroke-width="2.2"/>
-    <polygon points="100,316.5 107.5,324 100,331.5 92.5,324" fill="#ffd45c" stroke="#12204a" stroke-width="2" stroke-linejoin="round"/>
-    <circle cx="144" cy="366" r="4.4" fill="#ffffff" stroke="#1b54d1" stroke-width="2.2"/>
-  </g>
-
-  <!-- 3. Far (back) sensory feeler & far eyestalk + far eye (depth-layered behind head) -->
-  <g id="far-appendages">
-    <!-- Dainty curved far oral palp arching gently downward-forward from lower snout -->
-    <path d="M 506,272 C 520,272 531,278 534,288 C 535,293 529,296 525,292 C 519,286 512,284 502,284 Z" fill="url(#g-palp-far)" stroke="#12204a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-
-    <!-- Far eyestalk & socket dome -->
-    <path d="M 458,196 C 462,166 470,140 479,122 C 472,117 470,110 470,102 C 470,87.5 481.5,76 496,76 C 510.5,76 522,87.5 522,102 C 522,113 516.5,121 508,125 C 498,144 491,168 486,198 Z" fill="url(#g-stalk-far)" stroke="#12204a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <!-- Subtle luminous highlight on far stalk & dome -->
-    <path d="M 472,174 C 474,158 479,143 484,130 C 481,145 477,160 476,174 Z" fill="#b4fff4" fill-opacity="0.38"/>
-    <path d="M 480,84 C 485,80 492,79 498,80 C 492,82 486,84 481,87 Z" fill="#ffffff" fill-opacity="0.50"/>
-
-    <!-- Far glossy expressive eye -->
-    <circle cx="498" cy="102" r="20.5" fill="url(#g-sclera-far)" stroke="#12204a" stroke-width="2.4"/>
-    <circle cx="502" cy="102.5" r="14" fill="url(#g-iris-far)"/>
-    <!-- Iris luminous lower-rim refraction crescent -->
-    <path d="M 493,109 C 498,115 508,115 512,108 C 509,116 496,116 493,109 Z" fill="#72f7ff" fill-opacity="0.64"/>
-    <circle cx="503.5" cy="102" r="8" fill="#070d24"/>
-    <!-- Crisp primary catchlight + secondary rim dot -->
-    <circle cx="496.5" cy="95.5" r="5" fill="#ffffff"/>
-    <circle cx="508.5" cy="109" r="2.2" fill="#9ef8ff"/>
-  </g>
-
-  <!-- 4. Undulating lower muscular foot / warm sunset-coral mantle skirt -->
-  <g id="foot-skirt">
-    <path d="M 136,349 C 145,365 168,371 190,367 C 212,363 234,373 258,371 C 282,369 304,361 328,367 C 352,373 378,373 402,366 C 426,359 460,368 474,353 C 480,346 475,337 464,335 L 142,342 Z" fill="url(#g-foot-fill)"/>
-    <!-- Soft luminous cream-gold rim highlight along undulating skirt -->
-    <path d="M 148,354 C 160,363 176,365 194,362 C 216,358 236,367 258,365 C 282,363 304,356 328,362 C 352,367 378,367 402,361 C 426,355 454,361 466,351" fill="none" stroke="#fff2c2" stroke-width="2.6" stroke-opacity="0.62" stroke-linecap="round"/>
-    <!-- Clean undulating contour along exposed foot ruffle -->
-    <path d="M 136,349 C 145,365 168,371 190,367 C 212,363 234,373 258,371 C 282,369 304,361 328,367 C 352,373 378,373 402,366 C 426,359 460,368 474,353 C 480,346 475,337 464,335" fill="none" stroke="#12204a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
-
-  <!-- 5. Plump sculpted body + seamless unified near eyestalk -->
-  <g id="slug-body">
-    <!-- Base bioluminescent body fill -->
-    <path d="M 142,344 C 164,332 190,306 216,268 C 248,220 284,192 332,192 C 358,192 374,194 388,189 C 406,182 414,169 413,154 C 412,143 409,135 404,130 C 396,124 391.5,116 391.5,106 C 391.5,89 405,75.5 422,75.5 C 439,75.5 452.5,89 452.5,106 C 452.5,118 446,127 438,132 C 433,142 431,156 437,166 C 443,175 452,178 466,180 C 496,185 521,212 520,246 C 519,280 500,308 476,324 C 466,331 464,340 462,348 C 440,360 390,362 328,360 C 258,359 196,360 156,354 C 146,352 140,349 142,344 Z" fill="url(#g-body-base)"/>
-
-    <!-- Lower belly ambient 3D volume shadow (fades cleanly to 0 above y=310) -->
-    <path d="M 145,346 C 206,296 320,288 464,308 L 462,348 C 440,360 390,362 328,360 C 258,359 196,360 156,354 C 147,352 143,349 145,346 Z" fill="url(#g-belly-shade)"/>
-
-    <!-- Warm sunset-coral reflected bounce light along bottom rim of belly -->
-    <path d="M 152,350 C 216,328 336,326 460,334 L 461,347 C 439,359 389,361 328,359 C 258,358 197,359 158,353 C 154,352 152,351 152,350 Z" fill="url(#g-belly-bounce)"/>
-
-    <!-- Upper dorsal bioluminescent mint-aqua glow (fades cleanly to 0 below y=274) -->
-    <path d="M 212,276 C 246,224 284,194 332,194 C 362,194 380,195 396,188 C 434,177 472,179 502,206 C 513,217 518,232 518,246 C 466,286 344,294 212,276 Z" fill="url(#g-dorsal-glow)"/>
-
-    <!-- Near eyestalk upper luminous glow -->
-    <path d="M 404,179 C 412,170 415,160 415,152 C 414,142 410,134 405,129 C 397,123 393.5,115 393.5,106 C 393.5,90 406,77.5 422,77.5 C 438,77.5 450.5,90 450.5,106 C 450.5,117 444,126 436,131 C 431,141 429,156 436,168 C 440,174 445,178 450,180 Z" fill="url(#g-stalk-near-glow)"/>
-
-    <!-- Warm golden subsurface chest/core glow (100% contained circle) -->
-    <circle cx="430" cy="264" r="56" fill="url(#g-core-glow)"/>
-
-    <!-- Harmonious non-overlapping organic dorsal wave ribbons & glowing jewel spots -->
-    <g id="dorsal-markings">
-      <!-- Primary sweeping golden-amber dorsal crescent wave -->
-      <path d="M 244,282 C 266,252 308,236 350,236 C 362,236 364,246 354,252 C 324,268 286,282 254,289 C 243,291 239,288 244,282 Z" fill="url(#g-wave-gold)"/>
-      <!-- Delicate warm highlight edge along upper curve of gold wave -->
-      <path d="M 258,274 C 280,254 314,243 346,242" fill="none" stroke="#fff8c4" stroke-width="2.2" stroke-opacity="0.58" stroke-linecap="round"/>
-
-      <!-- Secondary iridescent aqua-violet flowing wave stripe -->
-      <path d="M 192,324 C 216,304 252,294 288,292 C 296,292 296,300 288,305 C 262,318 228,328 202,331 C 192,332 188,328 192,324 Z" fill="url(#g-wave-violet)" fill-opacity="0.88"/>
-
-      <!-- Hero glowing warm-gold shoulder jewel spot -->
-      <path d="M 346,279 C 346,269 356,263 367,266 C 376,269 380,279 374,287 C 368,294 355,294 349,288 C 347,285 346,282 346,279 Z" fill="url(#g-spot-gold)"/>
-      <circle cx="358" cy="273" r="3.2" fill="#fffde0" fill-opacity="0.86"/>
-
-      <!-- Luminous mint-gold upper shoulder droplet -->
-      <path d="M 372,244 C 372,237 379,233 386,235 C 392,237 395,243 392,249 C 389,255 380,255 375,251 C 373,249 372,247 372,244 Z" fill="url(#g-spot-mint)"/>
-      <circle cx="380" cy="240" r="2.2" fill="#ffffff" fill-opacity="0.84"/>
-
-      <!-- Soft coral-gold lower-mid jewel spot -->
-      <path d="M 304,297 C 304,290 311,285 319,287 C 326,289 329,296 325,302 C 321,308 312,308 307,303 C 305,301 304,299 304,297 Z" fill="url(#g-spot-coral)"/>
-      <circle cx="313" cy="292" r="2.1" fill="#fff7d6" fill-opacity="0.82"/>
-
-      <!-- Tiny glowing mint-aqua tail droplet -->
-      <circle cx="184" cy="338" r="5" fill="#92fff2" fill-opacity="0.86"/>
+  <!-- 2. Sluggy crawling flush along the top edge of the quadratic Bezier curve -->
+  <g id="sluggy">
+    <!-- Far (back) eyestalk & glossy far eye -->
+    <g id="far-eye">
+      <path d="M 437.4,157.9 C 441.0,131.8 448.4,107.1 456.9,81.0 C 451.4,76.0 448.4,70.8 448.4,62.7 C 448.4,49.5 459.1,38.8 472.3,38.8 C 485.5,38.8 496.2,49.5 496.2,62.7 C 496.2,72.7 490.0,80.3 483.5,83.8 C 474.2,107.7 467.7,130.1 463.1,153.7 Z" fill="url(#g-stalk-far)" stroke="#12204a" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="474.0" cy="62.7" r="18.9" fill="url(#g-sclera-far)" stroke="#12204a" stroke-width="2.8"/>
+      <circle cx="477.4" cy="63.2" r="12.9" fill="url(#g-iris-far)"/>
+      <circle cx="478.6" cy="62.7" r="7.5" fill="#070d24"/>
+      <circle cx="471.9" cy="56.4" r="5.2" fill="#ffffff"/>
     </g>
 
-    <!-- Glossy wet specular highlight ribbons -->
-    <g id="specular-highlights">
-      <!-- Main arched dorsal sheen ribbon -->
-      <path d="M 256,225 C 284,202 322,196 366,202 C 372,203 370,210 362,210 C 326,207 292,213 264,229 C 257,232 251,229 256,225 Z" fill="url(#g-spec-back)"/>
-      <!-- Rhythmic glossy transition pill between back & tail sheen -->
-      <path d="M 231,249 C 235,243 241,238 246,235 C 249,234 251,238 248,241 C 243,246 238,250 234,253 C 231,254 229,252 231,249 Z" fill="#ffffff" fill-opacity="0.58"/>
-      <!-- Forehead curved gloss capsule -->
-      <path d="M 462,188 C 481,189 496,198 505,211 C 499,214 491,208 482,203 C 474,198 464,194 460,192 C 458,190 459,188 462,188 Z" fill="url(#g-spec-head)"/>
-      <!-- Near eyestalk & outer dome rim gloss -->
-      <path d="M 413,172 C 415,160 416,147 412,135 C 417,142 420,155 418,171 C 417,175 412,176 413,172 Z" fill="url(#g-spec-stalk)"/>
-      <path d="M 404,84 C 410,80 418,78.5 426,79.5 C 419,81.5 411,84 405,88 Z" fill="#ffffff" fill-opacity="0.54"/>
-      <!-- Tail curve highlight droplet -->
-      <path d="M 178,316 C 188,305 198,294 208,284 C 211,282 213,286 210,290 C 200,301 191,310 182,319 C 179,321 176,319 178,316 Z" fill="url(#g-spec-tail)"/>
+    <!-- Vivid rose-coral foot mantle hugging the exact upper edge of the Bezier ribbon with zero gap -->
+    <g id="foot-skirt">
+      <path d="M 145.7,293.9 C 142.8,300.1 143.2,305.6 145.1,307.2 C 195.9,326.4 246.2,335.9 296.0,335.8 C 345.8,335.8 395.2,326.2 444.3,306.9 C 454.3,300.9 446.8,291.6 444.7,283.0 L 145.7,293.9 Z" fill="url(#g-foot-fill)"/>
+      <path d="M 145.7,293.9 C 142.8,300.1 143.2,305.6 145.1,307.2 C 195.9,326.4 246.2,335.9 296.0,335.8 C 345.8,335.8 395.2,326.2 444.3,306.9 C 454.3,300.9 446.8,291.6 444.7,283.0" fill="none" stroke="#12204a" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <!-- Crisp unified body + near eyestalk contour outline -->
-    <path d="M 142,344 C 164,332 190,306 216,268 C 248,220 284,192 332,192 C 358,192 374,194 388,189 C 406,182 414,169 413,154 C 412,143 409,135 404,130 C 396,124 391.5,116 391.5,106 C 391.5,89 405,75.5 422,75.5 C 439,75.5 452.5,89 452.5,106 C 452.5,118 446,127 438,132 C 433,142 431,156 437,166 C 443,175 452,178 466,180 C 496,185 521,212 520,246 C 519,280 500,308 476,324 C 466,331 464,340 462,348 C 440,360 390,362 328,360 C 258,359 196,360 156,354 C 146,352 140,349 142,344 Z" fill="none" stroke="#12204a" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+    <!-- Plump sculpted body + seamless unified near eyestalk curved cleanly along the track -->
+    <g id="slug-body">
+      <path d="M 144.8,294.4 C 165.0,287.8 189.0,269.2 214.7,238.5 C 244.2,199.3 277.3,176.4 321.4,175.8 C 345.4,171.6 360.1,170.3 373.0,161.7 C 387.7,152.6 395.0,138.4 394.1,124.6 C 393.2,115.5 391.4,108.4 387.0,98.5 C 380.5,93.0 376.2,86.5 376.2,76.4 C 376.2,60.9 388.7,48.3 404.2,48.3 C 419.7,48.3 432.3,60.9 432.3,76.4 C 432.3,88.7 426.1,96.2 419.1,100.2 C 414.4,113.0 412.5,126.1 418.0,134.6 C 423.6,142.1 431.8,143.5 444.7,143.3 C 472.3,142.4 495.3,152.2 494.4,174.2 C 493.5,205.5 476.0,240.0 453.9,264.6 C 444.7,274.8 442.9,284.7 440.1,294.0 C 419.0,307.0 380.3,319.3 330.6,326.2 C 269.9,326.0 207.4,318.8 161.4,304.0 C 151.2,299.6 143.9,296.9 144.8,294.4 Z" fill="url(#g-body-base)"/>
+      <path d="M 148.5,294.9 C 205.5,265.9 310.4,268.6 442.9,257.1 L 440.1,294.0 C 419.0,307.0 380.3,319.3 330.6,326.2 C 269.9,326.0 207.4,318.8 161.4,304.0 C 151.2,299.6 146.6,296.1 148.5,294.9 Z" fill="url(#g-belly-shade)"/>
+      <path d="M 155.8,298.5 C 214.7,295.5 325.1,300.9 439.2,282.4 L 440.1,293.1 C 419.0,306.1 380.3,318.4 330.6,325.2 C 269.9,325.1 207.4,317.9 161.4,303.1 C 157.7,300.9 155.8,299.4 155.8,298.5 Z" fill="url(#g-belly-bounce)"/>
+      <path d="M 211.0,245.1 C 242.3,202.7 277.3,178.3 321.4,177.6 C 349.0,172.7 365.6,170.1 380.3,160.5 C 415.3,145.0 450.2,140.8 477.8,154.5 C 488.0,157.8 492.6,165.0 492.6,175.2 C 444.7,233.4 332.5,268.0 211.0,245.1 Z" fill="url(#g-dorsal-glow)"/>
+      <circle cx="411.6" cy="223.7" r="49.7" fill="url(#g-core-glow)"/>
 
-  <!-- 6. Expressive near eye & charming friendly facial features -->
-  <g id="face-and-near-eye">
-    <!-- Near glossy expressive eye -->
-    <circle cx="425" cy="106" r="24" fill="url(#g-sclera-near)" stroke="#12204a" stroke-width="2.6"/>
-    <circle cx="430.5" cy="106.5" r="16.2" fill="url(#g-iris-near)"/>
-    <!-- Iris luminous lower-rim refraction crescent -->
-    <path d="M 419.5,114 C 425,121 437,121 442.5,113 C 438,122 424,122 419.5,114 Z" fill="#72f7ff" fill-opacity="0.68"/>
-    <circle cx="431.5" cy="106" r="9.4" fill="#070d24"/>
-    <!-- Bright crisp primary catchlight + secondary rim reflection dot -->
-    <circle cx="424" cy="98.5" r="5.8" fill="#ffffff"/>
-    <circle cx="438" cy="113.5" r="2.6" fill="#a2faff"/>
+      <!-- Clean bold dorsal markings -->
+      <g id="dorsal-markings">
+        <path d="M 240.5,255.8 C 260.7,230.5 299.4,217.3 338.0,214.8 C 349.0,213.4 350.9,222.5 341.7,229.3 C 314.1,246.3 279.1,259.3 249.7,263.4 C 239.6,264.0 235.9,260.7 240.5,255.8 Z" fill="url(#g-wave-gold)"/>
+        <path d="M 192.6,284.9 C 214.7,271.6 247.8,267.8 281.0,268.6 C 288.3,268.8 288.3,276.2 281.0,280.6 C 257.0,290.9 225.8,295.8 201.8,293.6 C 192.6,292.2 189.0,287.6 192.6,284.9 Z" fill="url(#g-wave-violet)" fill-opacity="0.88"/>
+        <path d="M 334.3,255.0 C 334.3,244.8 344.4,238.2 355.5,239.4 C 363.8,240.8 367.4,250.2 361.9,259.5 C 355.5,267.9 342.6,269.7 337.1,263.9 C 335.2,261.3 334.3,257.7 334.3,255.0 Z" fill="url(#g-spot-gold)"/>
+        <path d="M 294.8,273.5 C 294.8,266.1 302.1,261.5 310.4,263.1 C 316.8,264.6 320.5,271.7 315.9,278.5 C 312.2,284.2 303.0,285.4 297.5,279.9 C 295.7,278.1 294.8,276.2 294.8,273.5 Z" fill="url(#g-spot-coral)"/>
+      </g>
 
-    <!-- Warm rosy-coral cheek blush -->
-    <circle cx="462" cy="272" r="20" fill="url(#g-blush)"/>
+      <!-- Single broad clean dorsal specular highlight -->
+      <path d="M 249.7,205.5 C 276.4,185.6 312.2,180.2 352.7,179.7 C 359.2,179.4 357.3,187.6 349.0,189.2 C 315.9,191.0 283.7,196.9 258.0,210.0 C 251.5,212.1 245.1,208.6 249.7,205.5 Z" fill="url(#g-spec-back)"/>
 
-    <!-- Cheerful, warm, confident curved smile -->
-    <path d="M 462,254 C 476,273 498,272 512,253" fill="none" stroke="#12204a" stroke-width="4.2" stroke-linecap="round"/>
-    <!-- Soft lower-lip highlight -->
-    <path d="M 480,275 Q 489,279 498,274" fill="none" stroke="#a8fff2" stroke-width="2.2" stroke-opacity="0.60" stroke-linecap="round"/>
+      <!-- Bold crisp unified body + near eyestalk contour outline -->
+      <path d="M 144.8,294.4 C 165.0,287.8 189.0,269.2 214.7,238.5 C 244.2,199.3 277.3,176.4 321.4,175.8 C 345.4,171.6 360.1,170.3 373.0,161.7 C 387.7,152.6 395.0,138.4 394.1,124.6 C 393.2,115.5 391.4,108.4 387.0,98.5 C 380.5,93.0 376.2,86.5 376.2,76.4 C 376.2,60.9 388.7,48.3 404.2,48.3 C 419.7,48.3 432.3,60.9 432.3,76.4 C 432.3,88.7 426.1,96.2 419.1,100.2 C 414.4,113.0 412.5,126.1 418.0,134.6 C 423.6,142.1 431.8,143.5 444.7,143.3 C 472.3,142.4 495.3,152.2 494.4,174.2 C 493.5,205.5 476.0,240.0 453.9,264.6 C 444.7,274.8 442.9,284.7 440.1,294.0 C 419.0,307.0 380.3,319.3 330.6,326.2 C 269.9,326.0 207.4,318.8 161.4,304.0 C 151.2,299.6 143.9,296.9 144.8,294.4 Z" fill="none" stroke="#12204a" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
 
-    <!-- Dainty curved near (front) sensory feeler arching gracefully downward-forward with open root -->
-    <path d="M 476,290 C 490,292 501,299 504,310 C 505,315 499,317 495,313 C 489,307 482,304 470,302 Z" fill="url(#g-palp-near)"/>
-    <path d="M 480,291 C 492,293 501,300 504,310 C 505,315 499,317 495,313 C 489,307 482,304 473,302" fill="none" stroke="#12204a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 487,296 C 493,299 497,303 499,307" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-opacity="0.60" stroke-linecap="round"/>
-  </g>
+    <!-- Expressive near eye, soft blush & clean bold smile -->
+    <g id="face-and-near-eye">
+      <circle cx="406.6" cy="76.4" r="22.1" fill="url(#g-sclera-near)" stroke="#12204a" stroke-width="3.0"/>
+      <circle cx="411.2" cy="76.8" r="14.9" fill="url(#g-iris-near)"/>
+      <circle cx="412.2" cy="76.4" r="8.8" fill="#070d24"/>
+      <circle cx="405.3" cy="69.4" r="5.9" fill="#ffffff"/>
 
-  <!-- 7. Crisp floating vector sparkles (including even-odd star showcasing fill-rule="evenodd") -->
-  <g id="vector-sparkles">
-    <!-- Hero even-odd 4-point star with crisp hollow diamond core -->
-    <path fill-rule="evenodd" d="M 556,122 Q 559,141 578,144 Q 559,147 556,166 Q 553,147 534,144 Q 553,141 556,122 Z M 556,136 Q 557.5,142.5 564,144 Q 557.5,145.5 556,152 Q 554.5,145.5 548,144 Q 554.5,142.5 556,136 Z" fill="url(#g-sparkle-gold)"/>
-    <!-- Secondary crisp luminous aqua 4-point sparkle -->
-    <path d="M 348,108 Q 350.5,119.5 362,122 Q 350.5,124.5 348,136 Q 345.5,124.5 334,122 Q 345.5,119.5 348,108 Z" fill="url(#g-sparkle-aqua)"/>
-    <!-- Delicate floating vector bokeh dots -->
-    <circle cx="574" cy="184" r="4" fill="#5ef5de" fill-opacity="0.88"/>
-    <circle cx="536" cy="98" r="2.8" fill="#ffe680" fill-opacity="0.84"/>
-    <circle cx="326" cy="152" r="3.4" fill="#ffd466" fill-opacity="0.88"/>
-    <circle cx="120" cy="298" r="3.2" fill="#92a4ff" fill-opacity="0.80"/>
+      <circle cx="441.0" cy="221.0" r="20.2" fill="url(#g-blush)"/>
+
+      <path d="M 439.2,205.1 C 452.1,217.5 472.3,207.7 485.2,184.0" fill="none" stroke="#12204a" stroke-width="4.8" stroke-linecap="round"/>
+    </g>
   </g>
 </svg>

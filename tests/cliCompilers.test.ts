@@ -169,7 +169,7 @@ describe('openslug-icon SVG -> .slug v7.6 Compiler', () => {
     expect(buildAlbumMesh(parsed, { pictureIndex: 1 }).vertexCount).toBeGreaterThan(0);
   });
 
-  it('compiles assets/openslug-mascot.svg ("Sluggy") with gradients, even-odd sparkles, and direct strokes', () => {
+  it('compiles assets/openslug-mascot.svg ("Sluggy") with gradients and direct strokes', () => {
     const mascotPath = path.join(REPO_ROOT, 'assets', 'openslug-mascot.svg');
     const svgXml = fs.readFileSync(mascotPath, 'utf8');
     const res = compileSvgToSlug(svgXml, {
@@ -177,13 +177,12 @@ describe('openslug-icon SVG -> .slug v7.6 Compiler', () => {
       curveFormat: 'rgba32float',
       polyVertexCount: 6,
     });
-    expect(res.stats.shapeCount).toBeGreaterThanOrEqual(40);
+    expect(res.stats.shapeCount).toBeGreaterThanOrEqual(20);
     expect(res.stats.meshTriangleCount).toBeGreaterThan(500);
 
     const parsed = parseSlugAlbum(res.bytes);
     expect(parsed.pictures.length).toBe(1);
     expect(parsed.requiredShaderFlags & ShaderFlags.Gradient).not.toBe(0);
-    expect(parsed.requiredShaderFlags & ShaderFlags.EvenOdd).not.toBe(0);
     expect(parsed.requiredShaderFlags & ShaderFlags.Linear).not.toBe(0);
 
     const mesh = buildAlbumMesh(parsed, { pictureIndex: 0 });
