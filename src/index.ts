@@ -130,6 +130,13 @@ export {
 export {
   OpenSlugRenderer,
   OpenSlugTextObject,
+  configureSlugCanvas,
+  resolveSRGBFormat,
+  srgbChannelToLinear,
+  srgbToLinearColor,
+  type WeightMode,
+  type ConfigureSlugCanvasOptions,
+  type ConfiguredSlugCanvas,
   type OpenSlugRendererOptions,
   type DrawCallOptions,
   type RenderPassOptions,

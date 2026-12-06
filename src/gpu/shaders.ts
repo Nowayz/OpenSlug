@@ -16,6 +16,9 @@
 
 export const OPENSLUG_WGSL = /* wgsl */ `
 override ENABLE_WEIGHT: bool = false;
+// When true alongside ENABLE_WEIGHT, smoothly scales the sqrt(cov) weight boost by ink luminance
+// so dark ink on light backgrounds keeps full optical weight while light ink on dark stays linear.
+override ADAPTIVE_WEIGHT: bool = false;
 override ENABLE_SUPER: bool = false;
 override ENABLE_LINEAR: bool = false;
 override ENABLE_STROKE: bool = false;
@@ -225,10 +228,20 @@ fn calc_coverage(xcov: f32, ycov: f32, xwgt: f32, ywgt: f32, flags: i32) -> f32 
     coverage = saturate(coverage);
   }
 
-  if (ENABLE_WEIGHT) {
+  if (ENABLE_WEIGHT && !ADAPTIVE_WEIGHT) {
     coverage = sqrt(coverage);
   }
   return coverage;
+}
+
+fn apply_adaptive_weight(cov: f32, colorRgb: vec3<f32>) -> f32 {
+  var lin = colorRgb;
+  if (!LINEAR_VERTEX_COLOR) {
+    lin = srgb_to_linear(colorRgb);
+  }
+  let luma = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let factor = 1.0 - smoothstep(0.05, 0.40, luma);
+  return mix(cov, sqrt(cov), factor);
 }
 
 fn apply_layer_color(layerData: vec2<u32>, coverage: f32, finalColor: vec4<f32>) -> vec4<f32> {
@@ -553,7 +566,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let aa = (hi - lo) * pixelsPerEm;
     var cov = aa.x * aa.y;
     if (ENABLE_WEIGHT) {
-      cov = sqrt(cov);
+      if (ADAPTIVE_WEIGHT) {
+        cov = apply_adaptive_weight(cov, in.color.rgb);
+      } else {
+        cov = sqrt(cov);
+      }
     }
     let outA = cov * in.color.a;
     if (COVERAGE_MODE == 1u) {
@@ -604,6 +621,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
   }
 
+  var gradAlpha: f32 = 1.0;
   if (ENABLE_GRADIENT) {
     let gradType = in.glyph.w >> 13u;
     if (gradType != 0) {
@@ -619,9 +637,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         t = min(length(vec2<f32>(renderCoord.x * gradGeom.z - gradGeom.x, renderCoord.y * gradGeom.z - gradGeom.y)), 1.0);
       }
       let gCol = mix(gradColor1, gradColor2, t);
-      color = vec4<f32>(color.rgb * gCol.rgb, color.a * gCol.a);
+      color = vec4<f32>(color.rgb * gCol.rgb, color.a);
+      gradAlpha = gCol.a;
     }
   }
+
+  if (ENABLE_WEIGHT && ADAPTIVE_WEIGHT && !ENABLE_MULTICOLOR) {
+    color.a = apply_adaptive_weight(color.a, color.rgb);
+  }
+  color.a *= gradAlpha;
 
   let finalAlpha = color.a * in.color.a;
   if (COVERAGE_MODE == 1u) {

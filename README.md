@@ -39,9 +39,10 @@ import {
   ShaderFlags,
 } from 'openslug';
 
-// 1. Initialize WebGPU + OpenSlugRenderer
+// 1. Initialize WebGPU + OpenSlugRenderer (linear-light sRGB blending + adaptive dark/light optical weight)
 const { renderer, context } = await OpenSlugRenderer.createWithCanvas(canvas, {
   preferSRGB: true,
+  weightMode: 'adaptive',
 });
 
 // 2. Load a precompiled .slug font OR compile any .ttf font at runtime

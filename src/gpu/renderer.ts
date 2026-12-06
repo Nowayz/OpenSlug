@@ -35,6 +35,100 @@ import {
 } from './resources';
 import { layoutText, type TextLayoutResult } from '../layout/textLayout';
 
+/**
+ * Controls how `ShaderFlags.Weight` adjusts glyph coverage:
+ * - `'uniform'` (default): classic Slug `sqrt(coverage)` for all colors (exact Slug v7.6 parity).
+ * - `'adaptive'`: luminance-aware optical weight on linear-light targets — applies full `sqrt(coverage)`
+ *   for dark ink on bright backgrounds and smoothly fades to pure linear coverage for bright ink so
+ *   light-on-dark text stays crisp without blooming into fake-bold.
+ */
+export type WeightMode = 'uniform' | 'adaptive';
+
+export interface ConfigureSlugCanvasOptions {
+  /** Prefer an `-srgb` view format for physically linear coverage blending (default: true). */
+  preferSRGB?: boolean;
+  /** Canvas compositing alpha mode (default: 'opaque'). */
+  alphaMode?: GPUCanvasAlphaMode;
+  /** Base swapchain format (defaults to `navigator.gpu.getPreferredCanvasFormat()`). */
+  format?: GPUTextureFormat;
+  /** Optional swapchain texture usage flags. */
+  usage?: GPUTextureUsageFlags;
+}
+
+export interface ConfiguredSlugCanvas {
+  /** Base swapchain format passed to `context.configure()`. */
+  baseFormat: GPUTextureFormat;
+  /** Render-target view format (`*-srgb` when supported and requested, otherwise `baseFormat`). */
+  format: GPUTextureFormat;
+  /** True when `format` is a linear-blending `-srgb` view format. */
+  isSRGB: boolean;
+  /** View formats passed to `context.configure()` (contains `[format]` when `format !== baseFormat`). */
+  viewFormats: GPUTextureFormat[];
+  /** Applied canvas alpha mode. */
+  alphaMode: GPUCanvasAlphaMode;
+}
+
+/** Converts a single sRGB channel in `[0, 1]` to linear light. */
+export function srgbChannelToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/** Converts an sRGB `ColorRGBA` (channels in `[0, 1]`) to linear RGB, preserving alpha. */
+export function srgbToLinearColor(color: ColorRGBA): ColorRGBA {
+  return {
+    r: srgbChannelToLinear(color.r),
+    g: srgbChannelToLinear(color.g),
+    b: srgbChannelToLinear(color.b),
+    a: color.a,
+  };
+}
+
+/** Returns the `-srgb` view format counterpart for `bgra8unorm` / `rgba8unorm`, or `baseFormat` unchanged. */
+export function resolveSRGBFormat(baseFormat: GPUTextureFormat): GPUTextureFormat {
+  if (baseFormat === 'bgra8unorm') return 'bgra8unorm-srgb';
+  if (baseFormat === 'rgba8unorm') return 'rgba8unorm-srgb';
+  return baseFormat;
+}
+
+/**
+ * Configures a WebGPU canvas context with `-srgb` viewFormats for physically linear coverage blending
+ * when requested and supported, falling back cleanly to the base swapchain format otherwise.
+ */
+export function configureSlugCanvas(
+  context: GPUCanvasContext,
+  device: GPUDevice,
+  options: ConfigureSlugCanvasOptions = {}
+): ConfiguredSlugCanvas {
+  const baseFormat = options.format ?? navigator.gpu.getPreferredCanvasFormat();
+  const alphaMode = options.alphaMode ?? 'opaque';
+  const wantSRGB = options.preferSRGB ?? true;
+  const srgbFormat = wantSRGB ? resolveSRGBFormat(baseFormat) : baseFormat;
+  const baseCfg: GPUCanvasConfiguration = {
+    device,
+    format: baseFormat,
+    alphaMode,
+    ...(options.usage !== undefined ? { usage: options.usage } : {}),
+  };
+
+  if (srgbFormat !== baseFormat) {
+    try {
+      const viewFormats: GPUTextureFormat[] = [srgbFormat];
+      context.configure({ ...baseCfg, viewFormats });
+      return { baseFormat, format: srgbFormat, isSRGB: true, viewFormats, alphaMode };
+    } catch {
+      // Adapter/browser rejected sRGB viewFormats; fall back to base swapchain format.
+    }
+  }
+  context.configure(baseCfg);
+  return {
+    baseFormat,
+    format: baseFormat,
+    isSRGB: baseFormat.endsWith('-srgb'),
+    viewFormats: [],
+    alphaMode,
+  };
+}
+
 export interface OpenSlugRendererOptions {
   /** Target color attachment format (e.g. 'bgra8unorm-srgb' or 'bgra8unorm'). */
   format?: GPUTextureFormat;
@@ -44,6 +138,8 @@ export interface OpenSlugRendererOptions {
   depthFormat?: GPUTextureFormat;
   /** Enable linear vertex color conversion (auto-enabled for *-srgb formats if omitted). */
   linearVertexColor?: boolean;
+  /** How `ShaderFlags.Weight` adjusts coverage: `'uniform'` (default) or `'adaptive'` (luminance-aware). */
+  weightMode?: WeightMode;
   /** Depth compare function when depthFormat is set (default: 'less-equal'). */
   depthCompare?: GPUCompareFunction;
   /** Depth write enable when depthFormat is set (default: false for transparent glyphs). */
@@ -69,6 +165,8 @@ export interface RenderPassOptions {
   format?: GPUTextureFormat;
   /** Override vertex sRGB->linear conversion for this pass (defaults to renderer.linearVertexColor or format.endsWith('-srgb')). */
   linearVertexColor?: boolean;
+  /** Override `ShaderFlags.Weight` mode for this pass (defaults to renderer.weightMode). */
+  weightMode?: WeightMode;
   /** Target viewport dimensions used to reset scissor rects after a scissored draw. */
   viewportWidth?: number;
   viewportHeight?: number;
@@ -155,6 +253,7 @@ export class OpenSlugRenderer {
   readonly sampleCount: number;
   readonly depthFormat?: GPUTextureFormat;
   readonly linearVertexColor: boolean;
+  readonly weightMode: WeightMode;
   private readonly depthCompare: GPUCompareFunction;
   private readonly depthWriteEnabled: boolean;
 
@@ -203,6 +302,7 @@ export class OpenSlugRenderer {
     this.depthFormat = options.depthFormat;
     this.linearVertexColor =
       options.linearVertexColor ?? this.format.endsWith('-srgb');
+    this.weightMode = options.weightMode ?? 'uniform';
     this.depthCompare = options.depthCompare ?? 'less-equal';
     this.depthWriteEnabled = options.depthWriteEnabled ?? false;
 
@@ -266,56 +366,43 @@ export class OpenSlugRenderer {
    */
   static async createWithCanvas(
     canvas: HTMLCanvasElement,
-    options: Omit<OpenSlugRendererOptions, 'format'> & { preferSRGB?: boolean } = {}
+    options: Omit<OpenSlugRendererOptions, 'format'> & {
+      preferSRGB?: boolean;
+      alphaMode?: GPUCanvasAlphaMode;
+      device?: GPUDevice;
+    } = {}
   ): Promise<{
     renderer: OpenSlugRenderer;
     device: GPUDevice;
     context: GPUCanvasContext;
     format: GPUTextureFormat;
   }> {
-    if (!navigator.gpu) {
-      throw new Error('WebGPU is not supported in this browser.');
+    let device = options.device;
+    if (!device) {
+      if (!navigator.gpu) {
+        throw new Error('WebGPU is not supported in this browser.');
+      }
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter) {
+        throw new Error('Failed to acquire a WebGPU adapter.');
+      }
+      device = await adapter.requestDevice();
     }
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-    if (!adapter) {
-      throw new Error('Failed to acquire a WebGPU adapter.');
-    }
-    const device = await adapter.requestDevice();
     const context = canvas.getContext('webgpu');
     if (!context) {
       throw new Error('Failed to obtain WebGPU canvas context.');
     }
 
-    const baseFormat = navigator.gpu.getPreferredCanvasFormat();
-    const wantSRGB = options.preferSRGB ?? true;
-    const srgbFormat =
-      wantSRGB && (baseFormat === 'bgra8unorm' || baseFormat === 'rgba8unorm')
-        ? (`${baseFormat}-srgb` as GPUTextureFormat)
-        : baseFormat;
-
-    let finalFormat: GPUTextureFormat = baseFormat;
-    if (srgbFormat !== baseFormat) {
-      try {
-        context.configure({
-          device,
-          format: baseFormat,
-          viewFormats: [srgbFormat],
-          alphaMode: 'opaque',
-        });
-        finalFormat = srgbFormat;
-      } catch {
-        context.configure({ device, format: baseFormat, alphaMode: 'opaque' });
-        finalFormat = baseFormat;
-      }
-    } else {
-      context.configure({ device, format: baseFormat, alphaMode: 'opaque' });
-    }
+    const configured = configureSlugCanvas(context, device, {
+      preferSRGB: options.preferSRGB,
+      alphaMode: options.alphaMode,
+    });
 
     const renderer = new OpenSlugRenderer(device, {
       ...options,
-      format: finalFormat,
+      format: configured.format,
     });
-    return { renderer, device, context, format: finalFormat };
+    return { renderer, device, context, format: configured.format };
   }
 
   /** Get or upload a `SlugFontData` to GPU textures (cached per font instance). */
@@ -389,12 +476,15 @@ export class OpenSlugRenderer {
   private getPipeline(
     shaderFlags: number,
     targetFormat: GPUTextureFormat = this.format,
-    linearVertexColor?: boolean
+    linearVertexColor?: boolean,
+    weightMode?: WeightMode
   ): GPURenderPipeline {
     const key = shaderFlags & 0xff;
+    const mode = weightMode ?? this.weightMode;
     const isDefault =
       targetFormat === this.format &&
-      (linearVertexColor === undefined || linearVertexColor === this.linearVertexColor);
+      (linearVertexColor === undefined || linearVertexColor === this.linearVertexColor) &&
+      mode === this.weightMode;
     if (isDefault) {
       const fast = this.defaultPipelines[key];
       if (fast) return fast;
@@ -405,7 +495,8 @@ export class OpenSlugRenderer {
         : targetFormat === this.format
           ? this.linearVertexColor
           : targetFormat.endsWith('-srgb');
-    const cacheKey = `${key}|${targetFormat}|${linear ? 1 : 0}`;
+    const adaptive = mode === 'adaptive';
+    const cacheKey = `${key}|${targetFormat}|${linear ? 1 : 0}|${adaptive ? 1 : 0}`;
     let pipe = this.pipelines.get(cacheKey);
     if (pipe) {
       if (isDefault) this.defaultPipelines[key] = pipe;
@@ -440,6 +531,7 @@ export class OpenSlugRenderer {
 
     const constants: Record<string, number> = {
       ENABLE_WEIGHT: key & ShaderFlags.Weight ? 1 : 0,
+      ADAPTIVE_WEIGHT: adaptive ? 1 : 0,
       ENABLE_SUPER: key & ShaderFlags.Super ? 1 : 0,
       ENABLE_LINEAR: key & ShaderFlags.Linear ? 1 : 0,
       ENABLE_STROKE: key & ShaderFlags.Stroke ? 1 : 0,
@@ -751,6 +843,7 @@ export class OpenSlugRenderer {
 
     const targetFormat = options.format ?? this.format;
     const linearVertexColor = options.linearVertexColor;
+    const weightMode = options.weightMode;
     const offsets = this.flushedOffsets;
     const lo = Math.max(0, startIndex);
     const hi = Math.min(this.drawQueue.length, endIndex);
@@ -769,7 +862,7 @@ export class OpenSlugRenderer {
 
     for (let i = lo; i < hi; i++) {
       const item = this.drawQueue[i];
-      const pipe = this.getPipeline(item.shaderFlags, targetFormat, linearVertexColor);
+      const pipe = this.getPipeline(item.shaderFlags, targetFormat, linearVertexColor, weightMode);
       if (resetW === 0) {
         resetW = item.viewportWidth;
         resetH = item.viewportHeight;

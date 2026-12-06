@@ -78,7 +78,10 @@ async function main(): Promise<void> {
   };
 
   try {
-    const init = await OpenSlugRenderer.createWithCanvas(canvas, { preferSRGB: true });
+    const init = await OpenSlugRenderer.createWithCanvas(canvas, {
+      preferSRGB: true,
+      weightMode: 'adaptive',
+    });
     renderer = init.renderer;
     context = init.context;
     format = init.format;
