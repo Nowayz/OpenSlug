@@ -294,8 +294,6 @@
 
     <!-- Cheerful, warm, confident curved smile -->
     <path d="M 462,254 C 476,273 498,272 512,253" fill="none" stroke="#12204a" stroke-width="4.2" stroke-linecap="round"/>
-    <!-- Cute playful smile corner dimple -->
-    <path d="M 459,251 C 460,254 462,256 465,256" fill="none" stroke="#12204a" stroke-width="2.6" stroke-linecap="round"/>
     <!-- Soft lower-lip highlight -->
     <path d="M 480,275 Q 489,279 498,274" fill="none" stroke="#a8fff2" stroke-width="2.2" stroke-opacity="0.60" stroke-linecap="round"/>
 
