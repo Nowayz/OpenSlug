@@ -16,6 +16,7 @@ import {
   type OpenSlugMeshData,
   type SlugAlbumData,
   type SlugFontData,
+  type SlugTextureData,
   type TextLayoutOptions,
 } from '../core/types';
 import {
@@ -29,8 +30,8 @@ import {
   OpenSlugGPUAlbum,
   OpenSlugGPUFont,
   OpenSlugGPUMesh,
+  OpenSlugGPUTextures,
   TransientGeometryPool,
-  type OpenSlugGPUTextures,
 } from './resources';
 import { layoutText, type TextLayoutResult } from '../layout/textLayout';
 
@@ -59,6 +60,18 @@ export interface DrawCallOptions {
   shaderFlags?: number;
   /** Render wireframe overlay of dilated bounding polygons on top. */
   wireframe?: boolean;
+  /** Optional hardware scissor rectangle `[x, y, width, height]` in physical pixels. */
+  scissorRect?: readonly [number, number, number, number];
+}
+
+export interface RenderPassOptions {
+  /** Override color attachment format for this pass (defaults to renderer.format). */
+  format?: GPUTextureFormat;
+  /** Override vertex sRGB->linear conversion for this pass (defaults to renderer.linearVertexColor or format.endsWith('-srgb')). */
+  linearVertexColor?: boolean;
+  /** Target viewport dimensions used to reset scissor rects after a scissored draw. */
+  viewportWidth?: number;
+  viewportHeight?: number;
 }
 
 export interface OpenSlugFrameStats {
@@ -81,6 +94,7 @@ export type QueuedDrawItem =
       viewportHeight: number;
       shaderFlags: number;
       wireframe: boolean;
+      scissorRect?: readonly [number, number, number, number];
     }
   | {
       kind: 'dynamic';
@@ -95,6 +109,7 @@ export type QueuedDrawItem =
       viewportHeight: number;
       shaderFlags: number;
       wireframe: boolean;
+      scissorRect?: readonly [number, number, number, number];
     };
 
 function mat4Equal(a: Mat4RowMajor, b: Mat4RowMajor): boolean {
@@ -103,6 +118,15 @@ function mat4Equal(a: Mat4RowMajor, b: Mat4RowMajor): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+function scissorEqual(
+  a?: readonly [number, number, number, number],
+  b?: readonly [number, number, number, number]
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 }
 
 /**
@@ -141,8 +165,8 @@ export class OpenSlugRenderer {
   private readonly pipelineLayout: GPUPipelineLayout;
   private readonly wirePipelineLayout: GPUPipelineLayout;
 
-  private readonly pipelines = new Map<number, GPURenderPipeline>();
-  private wirePipeline: GPURenderPipeline | null = null;
+  private readonly pipelines = new Map<string, GPURenderPipeline>();
+  private readonly wirePipelines = new Map<string, GPURenderPipeline>();
   private readonly uniformPool: DynamicUniformPool;
   private readonly transientPool: TransientGeometryPool;
 
@@ -150,6 +174,8 @@ export class OpenSlugRenderer {
   private readonly albumCache = new WeakMap<SlugAlbumData, OpenSlugGPUAlbum>();
 
   private readonly drawQueue: QueuedDrawItem[] = [];
+  private flushedOffsets: number[] = [];
+  private flushed = false;
   private coalescedDraws = 0;
   private lastStats: OpenSlugFrameStats = {
     drawCalls: 0,
@@ -307,6 +333,16 @@ export class OpenSlugRenderer {
     return new OpenSlugGPUMesh(this.device, mesh, label);
   }
 
+  /** Upload raw `SlugTextureData` (e.g. a custom shape atlas) using this renderer's bind group layout. */
+  createTextures(data: SlugTextureData, label = 'OpenSlug:custom'): OpenSlugGPUTextures {
+    return new OpenSlugGPUTextures(this.device, this.textureLayout, data, label);
+  }
+
+  /** Number of draw items currently queued in this frame. */
+  get queueLength(): number {
+    return this.drawQueue.length;
+  }
+
   /**
    * High-level convenience API: layout rich/plain text and upload all per-font batches to the GPU.
    */
@@ -338,11 +374,22 @@ export class OpenSlugRenderer {
 
   /**
    * Lazily compile and cache a WebGPU render pipeline specialized via WGSL `override` constants
-   * for the exact `shaderFlags` bitmask!
+   * for the exact `(shaderFlags, targetFormat, linearVertexColor)` tuple!
    */
-  private getPipeline(shaderFlags: number): GPURenderPipeline {
+  private getPipeline(
+    shaderFlags: number,
+    targetFormat: GPUTextureFormat = this.format,
+    linearVertexColor?: boolean
+  ): GPURenderPipeline {
     const key = shaderFlags & 0xff;
-    let pipe = this.pipelines.get(key);
+    const linear =
+      linearVertexColor !== undefined
+        ? linearVertexColor
+        : targetFormat === this.format
+          ? this.linearVertexColor
+          : targetFormat.endsWith('-srgb');
+    const cacheKey = `${key}|${targetFormat}|${linear ? 1 : 0}`;
+    let pipe = this.pipelines.get(cacheKey);
     if (pipe) return pipe;
 
     const coverageBits = key & 0xc0;
@@ -380,23 +427,23 @@ export class OpenSlugRenderer {
       ENABLE_EVENODD: key & ShaderFlags.EvenOdd ? 1 : 0,
       ENABLE_MULTICOLOR: coverageBits === ShaderFlags.Multicolor ? 1 : 0,
       COVERAGE_MODE: coverageMode,
-      LINEAR_VERTEX_COLOR: this.linearVertexColor ? 1 : 0,
+      LINEAR_VERTEX_COLOR: linear ? 1 : 0,
     };
 
     pipe = this.device.createRenderPipeline({
-      label: `OpenSlug:pipeline(0x${key.toString(16).padStart(2, '0')})`,
+      label: `OpenSlug:pipeline(0x${key.toString(16).padStart(2, '0')},${targetFormat})`,
       layout: this.pipelineLayout,
       vertex: {
         module: this.shaderModule,
         entryPoint: 'vs_main',
-        constants: { LINEAR_VERTEX_COLOR: this.linearVertexColor ? 1 : 0 },
+        constants: { LINEAR_VERTEX_COLOR: linear ? 1 : 0 },
         buffers: [SLUG_VERTEX_BUFFER_LAYOUT],
       },
       fragment: {
         module: this.shaderModule,
         entryPoint: 'fs_main',
         constants,
-        targets: [{ format: this.format, blend }],
+        targets: [{ format: targetFormat, blend }],
       },
       primitive: {
         topology: 'triangle-list',
@@ -412,14 +459,15 @@ export class OpenSlugRenderer {
         : undefined,
     });
 
-    this.pipelines.set(key, pipe);
+    this.pipelines.set(cacheKey, pipe);
     return pipe;
   }
 
-  private getWireframePipeline(): GPURenderPipeline {
-    if (this.wirePipeline) return this.wirePipeline;
-    this.wirePipeline = this.device.createRenderPipeline({
-      label: 'OpenSlug:wireframePipeline',
+  private getWireframePipeline(targetFormat: GPUTextureFormat = this.format): GPURenderPipeline {
+    let pipe = this.wirePipelines.get(targetFormat);
+    if (pipe) return pipe;
+    pipe = this.device.createRenderPipeline({
+      label: `OpenSlug:wireframePipeline(${targetFormat})`,
       layout: this.wirePipelineLayout,
       vertex: {
         module: this.wireShaderModule,
@@ -431,7 +479,7 @@ export class OpenSlugRenderer {
         entryPoint: 'fs_wire',
         targets: [
           {
-            format: this.format,
+            format: targetFormat,
             blend: {
               color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
               alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -452,12 +500,15 @@ export class OpenSlugRenderer {
           }
         : undefined,
     });
-    return this.wirePipeline;
+    this.wirePipelines.set(targetFormat, pipe);
+    return pipe;
   }
 
   /** Begin collecting draw calls for a new frame. */
   beginFrame(): void {
     this.drawQueue.length = 0;
+    this.flushedOffsets.length = 0;
+    this.flushed = false;
     this.coalescedDraws = 0;
     this.uniformPool.reset();
     this.transientPool.reset();
@@ -492,6 +543,7 @@ export class OpenSlugRenderer {
       viewportHeight: options.viewportHeight,
       shaderFlags: (mesh.shaderFlags | (options.shaderFlags ?? 0)) & 0xff,
       wireframe: options.wireframe ?? false,
+      scissorRect: options.scissorRect,
     });
   }
 
@@ -509,28 +561,80 @@ export class OpenSlugRenderer {
     const mvp = options.mvp ?? mat4Identity();
     const flags = (meshData.shaderFlags | (options.shaderFlags ?? 0)) & 0xff;
     const span = this.transientPool.appendMesh(meshData, wire);
-    if (span.indexCount === 0) return;
+    this.enqueueDynamicSpan(textures, span, mvp, options, flags, wire);
+  }
 
-    const prev = this.drawQueue[this.drawQueue.length - 1];
-    if (
-      prev &&
-      prev.kind === 'dynamic' &&
-      prev.textures === textures &&
-      prev.shaderFlags === flags &&
-      prev.wireframe === wire &&
-      prev.viewportWidth === options.viewportWidth &&
-      prev.viewportHeight === options.viewportHeight &&
-      prev.firstIndex + prev.indexCount === span.firstIndex &&
-      (!wire || prev.firstWireIndex + prev.wireIndexCount === span.firstWireIndex) &&
-      mat4Equal(prev.mvp, mvp)
-    ) {
-      prev.indexCount += span.indexCount;
-      prev.wireIndexCount += span.wireIndexCount;
-      prev.vertexCount += span.vertexCount;
-      this.coalescedDraws++;
-      return;
+  /**
+   * Queue a slice from caller-owned packed 68-byte vertex and index buffers directly into the
+   * per-frame transient pool with zero intermediate buffer allocation.
+   * When `coalesce` is false, forces a distinct queue entry so interleaved external draws
+   * can render exact ranges with `renderRange()`.
+   */
+  drawSubMesh(
+    textures: OpenSlugGPUTextures,
+    vertices: Uint8Array,
+    firstVertex: number,
+    vertexCount: number,
+    indices: Uint16Array | Uint32Array,
+    firstIndex: number,
+    indexCount: number,
+    options: DrawCallOptions,
+    indexBase = firstVertex,
+    coalesce = true
+  ): number {
+    if (indexCount === 0 || vertexCount === 0) return -1;
+    const wire = options.wireframe ?? false;
+    const mvp = options.mvp ?? mat4Identity();
+    const flags = (options.shaderFlags ?? 0) & 0xff;
+    const span = this.transientPool.appendSubMesh(
+      vertices,
+      firstVertex,
+      vertexCount,
+      indices,
+      firstIndex,
+      indexCount,
+      indexBase,
+      wire
+    );
+    return this.enqueueDynamicSpan(textures, span, mvp, options, flags, wire, coalesce);
+  }
+
+  private enqueueDynamicSpan(
+    textures: OpenSlugGPUTextures,
+    span: { firstIndex: number; indexCount: number; firstWireIndex: number; wireIndexCount: number; vertexCount: number },
+    mvp: Mat4RowMajor,
+    options: DrawCallOptions,
+    flags: number,
+    wire: boolean,
+    coalesce = true
+  ): number {
+    if (span.indexCount === 0) return -1;
+    const scissor = options.scissorRect;
+
+    if (coalesce) {
+      const prev = this.drawQueue[this.drawQueue.length - 1];
+      if (
+        prev &&
+        prev.kind === 'dynamic' &&
+        prev.textures === textures &&
+        prev.shaderFlags === flags &&
+        prev.wireframe === wire &&
+        prev.viewportWidth === options.viewportWidth &&
+        prev.viewportHeight === options.viewportHeight &&
+        prev.firstIndex + prev.indexCount === span.firstIndex &&
+        (!wire || prev.firstWireIndex + prev.wireIndexCount === span.firstWireIndex) &&
+        scissorEqual(prev.scissorRect, scissor) &&
+        mat4Equal(prev.mvp, mvp)
+      ) {
+        prev.indexCount += span.indexCount;
+        prev.wireIndexCount += span.wireIndexCount;
+        prev.vertexCount += span.vertexCount;
+        this.coalescedDraws++;
+        return this.drawQueue.length - 1;
+      }
     }
 
+    const idx = this.drawQueue.length;
     this.drawQueue.push({
       kind: 'dynamic',
       textures,
@@ -544,7 +648,9 @@ export class OpenSlugRenderer {
       viewportHeight: options.viewportHeight,
       shaderFlags: flags,
       wireframe: wire,
+      scissorRect: scissor,
     });
+    return idx;
   }
 
   /**
@@ -570,13 +676,11 @@ export class OpenSlugRenderer {
   }
 
   /**
-   * Flush all queued uniforms and transient geometry to the GPU and record all queued Slug draw
-   * calls into an active `GPURenderPassEncoder`. Compatible with any external WebGPU engine's pass!
+   * Upload all queued uniforms and transient geometry for this frame once.
+   * Call before interleaving multiple `renderRange()` calls across render passes.
    */
-  renderIntoPass(pass: GPURenderPassEncoder): OpenSlugFrameStats {
-    const t0 = performance.now();
-
-    // Allocate 256B dynamic uniform slots for all queued items
+  flushFrame(): void {
+    if (this.flushed) return;
     const offsets = new Array<number>(this.drawQueue.length);
     for (let i = 0; i < this.drawQueue.length; i++) {
       const item = this.drawQueue[i];
@@ -584,18 +688,59 @@ export class OpenSlugRenderer {
     }
     this.uniformPool.flush();
     this.transientPool.flush();
+    this.flushedOffsets = offsets;
+    this.flushed = true;
+  }
+
+  /**
+   * Record queued items `[startIndex, endIndex)` into an active `GPURenderPassEncoder`.
+   * Enables interleaving OpenSlug batches with external pipelines inside a single render pass.
+   */
+  renderRange(
+    pass: GPURenderPassEncoder,
+    startIndex: number,
+    endIndex: number,
+    options: RenderPassOptions = {}
+  ): OpenSlugFrameStats {
+    const t0 = performance.now();
+    if (!this.flushed) this.flushFrame();
+
+    const targetFormat = options.format ?? this.format;
+    const linearVertexColor = options.linearVertexColor;
+    const offsets = this.flushedOffsets;
+    const lo = Math.max(0, startIndex);
+    const hi = Math.min(this.drawQueue.length, endIndex);
 
     let lastPipe: GPURenderPipeline | null = null;
     let lastTexBg: GPUBindGroup | null = null;
     let lastVb: GPUBuffer | null = null;
     let lastIb: GPUBuffer | null = null;
+    let lastScissor: readonly [number, number, number, number] | undefined = undefined;
+    let scissorDirty = false;
+    let resetW = options.viewportWidth ?? 0;
+    let resetH = options.viewportHeight ?? 0;
     let drawCalls = 0;
     let triangles = 0;
     let vertices = 0;
 
-    for (let i = 0; i < this.drawQueue.length; i++) {
+    for (let i = lo; i < hi; i++) {
       const item = this.drawQueue[i];
-      const pipe = this.getPipeline(item.shaderFlags);
+      const pipe = this.getPipeline(item.shaderFlags, targetFormat, linearVertexColor);
+      if (resetW === 0) {
+        resetW = item.viewportWidth;
+        resetH = item.viewportHeight;
+      }
+
+      if (!scissorEqual(item.scissorRect, lastScissor)) {
+        if (item.scissorRect) {
+          pass.setScissorRect(item.scissorRect[0], item.scissorRect[1], item.scissorRect[2], item.scissorRect[3]);
+          scissorDirty = true;
+        } else if (scissorDirty) {
+          pass.setScissorRect(0, 0, Math.max(1, Math.round(resetW)), Math.max(1, Math.round(resetH)));
+          scissorDirty = false;
+        }
+        lastScissor = item.scissorRect;
+      }
 
       if (pipe !== lastPipe) {
         pass.setPipeline(pipe);
@@ -642,11 +787,16 @@ export class OpenSlugRenderer {
     let wireInitialized = false;
     let lastWireVb: GPUBuffer | null = null;
     let lastWireIb: GPUBuffer | null = null;
-    for (let i = 0; i < this.drawQueue.length; i++) {
+    for (let i = lo; i < hi; i++) {
       const item = this.drawQueue[i];
       if (!item.wireframe) continue;
       if (!wireInitialized) {
-        pass.setPipeline(this.getWireframePipeline());
+        if (scissorDirty) {
+          pass.setScissorRect(0, 0, Math.max(1, Math.round(resetW)), Math.max(1, Math.round(resetH)));
+          scissorDirty = false;
+          lastScissor = undefined;
+        }
+        pass.setPipeline(this.getWireframePipeline(targetFormat));
         wireInitialized = true;
       }
       pass.setBindGroup(0, this.uniformPool.bindGroup, [offsets[i]]);
@@ -679,6 +829,10 @@ export class OpenSlugRenderer {
       drawCalls++;
     }
 
+    if (scissorDirty && resetW > 0 && resetH > 0) {
+      pass.setScissorRect(0, 0, Math.max(1, Math.round(resetW)), Math.max(1, Math.round(resetH)));
+    }
+
     this.lastStats = {
       drawCalls,
       triangles: Math.floor(triangles),
@@ -688,6 +842,15 @@ export class OpenSlugRenderer {
       coalescedDraws: this.coalescedDraws,
     };
     return this.lastStats;
+  }
+
+  /**
+   * Flush all queued uniforms and transient geometry to the GPU and record all queued Slug draw
+   * calls into an active `GPURenderPassEncoder`. Compatible with any external WebGPU engine's pass!
+   */
+  renderIntoPass(pass: GPURenderPassEncoder, options: RenderPassOptions = {}): OpenSlugFrameStats {
+    this.flushFrame();
+    return this.renderRange(pass, 0, this.drawQueue.length, options);
   }
 
   /**
@@ -724,6 +887,6 @@ export class OpenSlugRenderer {
     this.uniformPool.destroy();
     this.transientPool.destroy();
     this.pipelines.clear();
-    this.wirePipeline = null;
+    this.wirePipelines.clear();
   }
 }

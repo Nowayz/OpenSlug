@@ -121,6 +121,7 @@ export {
   OpenSlugTextObject,
   type OpenSlugRendererOptions,
   type DrawCallOptions,
+  type RenderPassOptions,
   type OpenSlugFrameStats,
   type QueuedDrawItem,
 } from './gpu/renderer';

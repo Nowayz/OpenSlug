@@ -107,6 +107,17 @@ export class SlugMeshBuilder {
     return this.iCount;
   }
 
+  /** Reset vertex/index counts and bounds for buffer reuse without reallocating backing arrays. */
+  reset(): void {
+    this.vCount = 0;
+    this.iCount = 0;
+    this.shaderFlags = 0;
+    this.minX = Infinity;
+    this.minY = Infinity;
+    this.maxX = -Infinity;
+    this.maxY = -Infinity;
+  }
+
   private ensureVertices(extra: number): void {
     const needed = this.vCount + extra;
     if (needed <= this.vCap) return;
@@ -405,6 +416,81 @@ export class SlugMeshBuilder {
       this.f32[w + 15] = 0;
 
       this.u32[w + 16] = i < 2 ? colBottom : colTop;
+    }
+
+    this.idxBuf[this.iCount++] = baseV;
+    this.idxBuf[this.iCount++] = baseV + 1;
+    this.idxBuf[this.iCount++] = baseV + 2;
+    this.idxBuf[this.iCount++] = baseV;
+    this.idxBuf[this.iCount++] = baseV + 2;
+    this.idxBuf[this.iCount++] = baseV + 3;
+    this.vCount += 4;
+  }
+
+  /**
+   * Append an axis-aligned solid or 1D-gradient quad `[x0, y0, x1, y1]` with packed RGBA8
+   * corner colors (`c00` top-left, `c10` top-right, `c01` bottom-left, `c11` bottom-right)
+   * using the `SOLID_QUAD_SENTINEL (0xFFFF)` fast path. Set `dilate = false` for exact
+   * pixel-snapped UI rectangles (zero overdraw, zero clip bleed).
+   */
+  addSolidRectPacked(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    c00: number,
+    c10 = c00,
+    c01 = c00,
+    c11 = c10,
+    dilate = false
+  ): void {
+    const width = x1 - x0;
+    const height = y1 - y0;
+    if (width <= 0 || height <= 0) return;
+
+    this.trackBounds(x0, y0);
+    this.trackBounds(x1, y1);
+
+    const invW = 1 / width;
+    const invH = 1 / height;
+    const nx = dilate ? Math.SQRT2 : 0;
+
+    this.ensureVertices(4);
+    this.ensureIndices(6);
+    const baseV = this.vCount;
+
+    // 0: (x0, y0), 1: (x1, y0), 2: (x1, y1), 3: (x0, y1)
+    const xs = [x0, x1, x1, x0];
+    const ys = [y0, y0, y1, y1];
+    const us = [0, 1, 1, 0];
+    const vs = [0, 0, 1, 1];
+    const nxs = [-nx, nx, nx, -nx];
+    const nys = [-nx, -nx, nx, nx];
+    const cols = [c00 >>> 0, c10 >>> 0, c11 >>> 0, c01 >>> 0];
+
+    for (let i = 0; i < 4; i++) {
+      const w = (baseV + i) * SLUG_VERTEX_WORDS;
+      this.f32[w + 0] = xs[i];
+      this.f32[w + 1] = ys[i];
+      this.f32[w + 2] = nxs[i];
+      this.f32[w + 3] = nys[i];
+
+      this.f32[w + 4] = us[i];
+      this.f32[w + 5] = vs[i];
+      this.u32[w + 6] = 0;
+      this.u32[w + 7] = 0x0000ffff; // SOLID_QUAD_SENTINEL in glyph.z
+
+      this.f32[w + 8] = invW;
+      this.f32[w + 9] = 0;
+      this.f32[w + 10] = 0;
+      this.f32[w + 11] = invH;
+
+      this.f32[w + 12] = 0;
+      this.f32[w + 13] = 0;
+      this.f32[w + 14] = 0;
+      this.f32[w + 15] = 0;
+
+      this.u32[w + 16] = cols[i];
     }
 
     this.idxBuf[this.iCount++] = baseV;

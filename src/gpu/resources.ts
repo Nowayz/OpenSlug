@@ -506,30 +506,54 @@ export class TransientGeometryPool {
       return { firstIndex: this.iCount, indexCount: 0, firstWireIndex: this.wCount, wireIndexCount: 0, vertexCount: 0 };
     }
 
-    this.ensureVerts(vCnt);
-    this.ensureIndices(iCnt);
+    const srcVertBytes = new Uint8Array(data.vertices, 0, vCnt * SLUG_VERTEX_STRIDE);
+
+    return this.appendSubMesh(srcVertBytes, 0, vCnt, data.indices, 0, iCnt, 0, includeWireframe);
+  }
+
+  /**
+   * Append a slice of vertices and indices from a caller-owned buffer with zero intermediate
+   * allocation, rebasing indices by `baseV - indexBase`.
+   */
+  appendSubMesh(
+    srcVerts: Uint8Array,
+    firstVertex: number,
+    vertexCount: number,
+    srcIndices: Uint16Array | Uint32Array,
+    firstSrcIndex: number,
+    indexCount: number,
+    indexBase = firstVertex,
+    includeWireframe = false
+  ): TransientMeshSpan {
+    if (vertexCount === 0 || indexCount === 0) {
+      return { firstIndex: this.iCount, indexCount: 0, firstWireIndex: this.wCount, wireIndexCount: 0, vertexCount: 0 };
+    }
+
+    this.ensureVerts(vertexCount);
+    this.ensureIndices(indexCount);
 
     const baseV = this.vCount;
     const firstIndex = this.iCount;
-    const srcVertBytes = new Uint8Array(data.vertices, 0, vCnt * SLUG_VERTEX_STRIDE);
-    this.cpuVerts.set(srcVertBytes, baseV * SLUG_VERTEX_STRIDE);
+    const vByteStart = firstVertex * SLUG_VERTEX_STRIDE;
+    const vByteEnd = vByteStart + vertexCount * SLUG_VERTEX_STRIDE;
+    this.cpuVerts.set(srcVerts.subarray(vByteStart, vByteEnd), baseV * SLUG_VERTEX_STRIDE);
 
-    const srcIdx = data.indices;
-    for (let i = 0; i < iCnt; i++) {
-      this.cpuIndices[firstIndex + i] = baseV + srcIdx[i];
+    const delta = baseV - indexBase;
+    for (let i = 0; i < indexCount; i++) {
+      this.cpuIndices[firstIndex + i] = srcIndices[firstSrcIndex + i] + delta;
     }
 
     let firstWireIndex = this.wCount;
     let wireIndexCount = 0;
     if (includeWireframe) {
-      const triCount = Math.floor(iCnt / 3);
+      const triCount = Math.floor(indexCount / 3);
       wireIndexCount = triCount * 6;
       this.ensureWireIndices(wireIndexCount);
       firstWireIndex = this.wCount;
       for (let t = 0; t < triCount; t++) {
-        const a = baseV + srcIdx[t * 3];
-        const b = baseV + srcIdx[t * 3 + 1];
-        const c = baseV + srcIdx[t * 3 + 2];
+        const a = this.cpuIndices[firstIndex + t * 3];
+        const b = this.cpuIndices[firstIndex + t * 3 + 1];
+        const c = this.cpuIndices[firstIndex + t * 3 + 2];
         const o = firstWireIndex + t * 6;
         this.cpuWireIndices[o] = a;
         this.cpuWireIndices[o + 1] = b;
@@ -541,15 +565,15 @@ export class TransientGeometryPool {
       this.wCount += wireIndexCount;
     }
 
-    this.vCount += vCnt;
-    this.iCount += iCnt;
+    this.vCount += vertexCount;
+    this.iCount += indexCount;
 
     return {
       firstIndex,
-      indexCount: iCnt,
+      indexCount,
       firstWireIndex,
       wireIndexCount,
-      vertexCount: vCnt,
+      vertexCount,
     };
   }
 

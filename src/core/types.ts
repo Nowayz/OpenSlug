@@ -10,7 +10,7 @@ export const SLUG_BAND_TEXTURE_WIDTH = 1 << SLUG_LOG_BAND_TEXTURE_WIDTH; // 4096
  * In OpenSlug for WebGPU these map cleanly to WGSL pipeline `override` constants
  * instead of 256 precompiled SPIR-V binaries.
  */
-export const enum ShaderFlags {
+export enum ShaderFlags {
   None = 0,
   /** Bit 0: Optical weight boost (`coverage = sqrt(coverage)`). */
   Weight = 1 << 0,
@@ -35,7 +35,7 @@ export const enum ShaderFlags {
 /**
  * Per-glyph / per-shape flags packed into the upper 16 bits of vertex attribute `tex.w`.
  */
-export const enum GlyphShaderFlags {
+export enum GlyphShaderFlags {
   None = 0,
   /** All curves are straight lines (uses fast linear-edge solver). */
   Linear = 0x0100,
@@ -53,7 +53,7 @@ export const enum GlyphShaderFlags {
 /**
  * OpenType / Slug typographic feature bit flags (matching `.slug` v7.6 alternate & sequence tables).
  */
-export const enum TextFeatureFlags {
+export enum TextFeatureFlags {
   None = 0,
   Kerning = 1 << 0,
   Ligatures = 1 << 1,

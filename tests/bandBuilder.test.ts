@@ -12,6 +12,7 @@ import {
   quadAxisBounds,
   SLUG_POLYGON_TRIANGULATIONS,
   SLUG_VERTEX_WORDS,
+  SlugMeshBuilder,
   SlugTextureAtlasBuilder,
   OpenSlugVectorBuilder,
   parseSVGPath,
@@ -316,5 +317,24 @@ describe('Math, Band Builder, SVG Compiler & Runtime TTF Compiler', () => {
     expect(font.glyphs[gA].bandCountX).toBeGreaterThan(0);
     expect(font.glyphs[gA].advanceWidth).toBeGreaterThan(0.4);
     expect(font.outlineGlyphs![gA].bounds.maxX).toBeGreaterThan(font.glyphs[gA].bounds.maxX);
+  });
+
+  it('supports SlugMeshBuilder.addSolidRectPacked(), reset(), and runtime enum exports', () => {
+    const builder = new SlugMeshBuilder(8, 12);
+    builder.addSolidRectPacked(10, 20, 50, 40, 0xff112233, 0xff445566, 0xff778899, 0xffaabbcc, false);
+    const mesh = builder.build();
+    expect(mesh.vertexCount).toBe(4);
+    expect(mesh.indexCount).toBe(6);
+    const u32 = new Uint32Array(mesh.vertices);
+    expect(u32[7]).toBe(0x0000ffff); // SOLID_QUAD_SENTINEL
+    expect(u32[16]).toBe(0xff112233);
+    expect(u32[SLUG_VERTEX_WORDS + 16]).toBe(0xff445566);
+    expect(u32[2 * SLUG_VERTEX_WORDS + 16]).toBe(0xffaabbcc);
+    expect(u32[3 * SLUG_VERTEX_WORDS + 16]).toBe(0xff778899);
+    builder.reset();
+    expect(builder.vertexCount).toBe(0);
+    expect(builder.indexCount).toBe(0);
+    expect(ShaderFlags.Weight).toBe(1);
+    expect(ShaderFlags.Stroke).toBe(8);
   });
 });

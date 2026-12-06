@@ -16,11 +16,17 @@
     "openslug-font": "./dist-cli/openslug-font.mjs",
     "openslug-icon": "./dist-cli/openslug-icon.mjs"
   },
+  "files": [
+    "dist",
+    "dist-cli",
+    "README.md"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "build:lib": "tsc --project tsconfig.lib.json",
+    "build:lib": "tsc --project tsconfig.lib.json --emitDeclarationOnly && node scripts/build-lib.mjs",
     "build:cli": "node scripts/build-cli.mjs",
+    "prepare": "npm run build:lib && npm run build:cli",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
@@ -28,6 +34,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@webgpu/types": "^0.1.50",
+    "esbuild": "^0.25.12",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vitest": "^2.1.8"
