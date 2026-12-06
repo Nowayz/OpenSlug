@@ -142,19 +142,20 @@ describe('Math, Band Builder, SVG Compiler & Runtime TTF Compiler', () => {
   });
 
   it('computes Terathon optimal 3..6-vertex bounding polygons with valid 16-pattern triangulations', () => {
-    const circle = makeEllipseContour(0, 0, 1.0);
+    const r = 0.5; // 1.0-em diameter circle matching real glyph scale in slugfont.exe
+    const circle = makeEllipseContour(0, 0, r);
     // 12-arc circle (slugicon.exe precision)
     expect(circle.curves.length).toBe(12);
     // 16-curve rounded rect (slugicon.exe precision)
     expect(makeRectContour(0, 0, 10, 10, 2).curves.length).toBe(16);
 
-    const aabbArea = 4.0; // [-1, 1] x [-1, 1]
+    const aabbArea = (2 * r) * (2 * r); // [-0.5, 0.5] x [-0.5, 0.5] = 1.0
     const hex = computeOptimalBoundingPolygon([circle.curves], 6, 1.0);
     expect(hex.polygon.length).toBe(12); // 6 vertices
     expect(hex.triangulation).toBeGreaterThanOrEqual(8);
     expect(hex.triangulation).toBeLessThanOrEqual(15); // Non-fan hexagon triangulation!
 
-    // Verify polygon area is strictly tighter than AABB (regular circumscribed hex ≈ 3.464 vs AABB 4.0)
+    // Verify polygon area is strictly tighter than AABB (regular circumscribed hex ≈ 0.866 vs AABB 1.0)
     let area2 = 0;
     const n = hex.polygon.length / 2;
     for (let i = 0; i < n; i++) {
@@ -162,13 +163,13 @@ describe('Math, Band Builder, SVG Compiler & Runtime TTF Compiler', () => {
       area2 += hex.polygon[i * 2] * hex.polygon[j * 2 + 1] - hex.polygon[j * 2] * hex.polygon[i * 2 + 1];
     }
     const polyArea = Math.abs(area2) * 0.5;
-    expect(polyArea).toBeGreaterThan(Math.PI * 0.99);
+    expect(polyArea).toBeGreaterThan(Math.PI * r * r * 0.99);
     expect(polyArea).toBeLessThan(aabbArea * 0.92);
 
-    // Every sample point on the unit circle must lie inside or on the bounding polygon (CCW half-planes)
+    // Every sample point on the circle must lie inside or on the bounding polygon (CCW half-planes)
     for (let a = 0; a < 64; a++) {
       const ang = (a / 64) * Math.PI * 2;
-      const px = Math.cos(ang), py = Math.sin(ang);
+      const px = r * Math.cos(ang), py = r * Math.sin(ang);
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
         const ex = hex.polygon[j * 2] - hex.polygon[i * 2];

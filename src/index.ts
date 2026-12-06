@@ -40,7 +40,15 @@ export {
   type RichTextStyleState,
   type StyledTextRun,
 } from './layout/markup';
-export { shapeArabicCodePoints, reorderBidiLine } from './layout/bidi';
+export {
+  shapeArabicCodePoints,
+  reorderBidiLine,
+  mirrorBidiBracket,
+  computeArabicJoiningForms,
+  arabicPresentationFormFallback,
+  isRTLCodePoint,
+  isTransparentMark,
+} from './layout/bidi';
 export {
   layoutText,
   type TextLayoutResult,

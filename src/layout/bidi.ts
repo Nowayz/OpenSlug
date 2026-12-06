@@ -85,6 +85,85 @@ export function isTransparentMark(cp: number): boolean {
 }
 
 /**
+ * BiDi paired bracket mirroring table (UAX #9 / SlugVulkan.exe `0x14004CB60`).
+ */
+const BIDI_MIRROR_PAIRS: Record<number, number> = {
+  0x0028: 0x0029, 0x0029: 0x0028, // ( )
+  0x003c: 0x003e, 0x003e: 0x003c, // < >
+  0x005b: 0x005d, 0x005d: 0x005b, // [ ]
+  0x007b: 0x007d, 0x007d: 0x007b, // { }
+  0x00ab: 0x00bb, 0x00bb: 0x00ab, // « »
+  0x2039: 0x203a, 0x203a: 0x2039, // ‹ ›
+  0x27e8: 0x27e9, 0x27e9: 0x27e8, // ⟨ ⟩
+  0x27ea: 0x27eb, 0x27eb: 0x27ea, // ⟪ ⟫
+  0x3008: 0x3009, 0x3009: 0x3008, // 〈 〉
+  0x300a: 0x300b, 0x300b: 0x300a, // 《 》
+};
+
+export function mirrorBidiBracket(cp: number): number {
+  return BIDI_MIRROR_PAIRS[cp] ?? cp;
+}
+
+/**
+ * Compute per-character Arabic contextual joining form masks matching `.slug` alternate tags:
+ * - `0`          : non-Arabic or isolated (no substitution needed unless `0x04000000`)
+ * - `0x01000000` : `init` (initial)
+ * - `0x02000000` : `medi` (medial)
+ * - `0x03000000` : `fina` (final)
+ * - `0x04000000` : `isol` (isolated)
+ *
+ * Honors ZWNJ (`U+200C`), ZWJ (`U+200D`), and skips transparent combining marks (`0x064B..0x065F`).
+ */
+export function computeArabicJoiningForms(cps: number[]): Uint32Array {
+  const n = cps.length;
+  const forms = new Uint32Array(n);
+
+  const isArabicJoinable = (cp: number): boolean =>
+    cp === 0x0640 || (cp >= 0x0620 && cp <= 0x064a && cp !== 0x0621) || (cp >= 0x0671 && cp <= 0x06d3);
+  const canJoinLeft = (cp: number): boolean =>
+    cp === 0x200d || cp === 0x0640 || (isArabicJoinable(cp) && !RIGHT_JOIN_ONLY.has(cp));
+  const canJoinRight = (cp: number): boolean =>
+    cp === 0x200d || cp === 0x0640 || isArabicJoinable(cp);
+
+  for (let i = 0; i < n; i++) {
+    const cp = cps[i];
+    if (!isArabicJoinable(cp) || cp === 0x0640) continue;
+
+    let prev = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      if (isTransparentMark(cps[j])) continue;
+      prev = cps[j];
+      break;
+    }
+    let next = 0;
+    for (let j = i + 1; j < n; j++) {
+      if (isTransparentMark(cps[j])) continue;
+      next = cps[j];
+      break;
+    }
+
+    const joinPrev = prev !== 0 && prev !== 0x200c && canJoinLeft(prev) && canJoinRight(cp);
+    const joinNext = next !== 0 && next !== 0x200c && canJoinLeft(cp) && canJoinRight(next);
+
+    if (joinPrev && joinNext) forms[i] = 0x02000000;      // medi
+    else if (joinPrev) forms[i] = 0x03000000;             // fina
+    else if (joinNext) forms[i] = 0x01000000;             // init
+    else forms[i] = 0x04000000;                           // isol
+  }
+  return forms;
+}
+
+/** Map a single Arabic base codepoint + joining form tag (`0x01000000..0x04000000`) to Unicode Presentation Forms-B fallback. */
+export function arabicPresentationFormFallback(cp: number, formTag: number): number | null {
+  const entry = ARABIC_FORMS[cp];
+  if (!entry) return null;
+  if (formTag === 0x01000000) return entry[2]; // init
+  if (formTag === 0x02000000) return entry[3]; // medi
+  if (formTag === 0x03000000) return entry[1]; // fina
+  return entry[0];                             // isol
+}
+
+/**
  * Shape Arabic code points into their contextual Presentation Forms-B (isolated/initial/medial/final
  * plus Lam-Alef ligatures), honoring ZWNJ (U+200C) and ZWJ (U+200D).
  */

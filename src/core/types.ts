@@ -79,7 +79,33 @@ export const enum TextFeatureFlags {
   Dotless = 1 << 20,
   /** Hyphen-minus alternate (`hmin`, mask `0x0100`). */
   HyphenMinus = 1 << 21,
-  Default = Kerning | Ligatures | CombiningMarks | Bidi | CursiveJoining,
+  /** Canonical glyph decomposition (`decomp`, `font + 0x28` / `glyph + 0x54`). */
+  Decomposition = 1 << 22,
+  /** Right-to-left glyph mirroring (`rtlm`, mask `0x4000`, active on RTL runs). */
+  RtlMirror = 1 << 23,
+  /** Vertical layout rotated glyph forms (`vert`, mask `0x08000000`). */
+  VerticalForms = 1 << 24,
+  /** Multi-layer COLR/CPAL color glyph rendering (`lay`). */
+  ColorLayers = 1 << 25,
+  /** Required ligatures (`rlig`, seq bit `0x04`). */
+  RequiredLigatures = 1 << 26,
+  /** Discretionary ligatures (`dlig`, seq bit `0x08`). */
+  DiscretionaryLigatures = 1 << 27,
+  /** Historical ligatures (`hlig`, seq bit `0x10`). */
+  HistoricalLigatures = 1 << 28,
+  /** Required glyph composition/decomposition sequences (`comp`/`ccmp`, seq bit `0x01`). */
+  Composition = 1 << 29,
+  Default =
+    Kerning |
+    Ligatures |
+    RequiredLigatures |
+    Composition |
+    CombiningMarks |
+    Bidi |
+    CursiveJoining |
+    Decomposition |
+    RtlMirror |
+    ColorLayers,
 }
 
 export type CurveTextureFormat = 'rgba16float' | 'rgba32float';
@@ -195,6 +221,17 @@ export interface SlugShapeData {
   polygon: Float32Array; // interleaved [x0, y0, x1, y1, ...]
   /** Optimal Terathon triangulation pattern code (0..15, matching `0x140073500` table). */
   polygonTriangulation?: number;
+  /** Em-space curve origin offset (`glyph + 0x40, +0x44` in `.slug` fonts for fp16 curve precision). */
+  emOriginX?: number;
+  emOriginY?: number;
+  /** True when this icon shape uses in-shader `SLUG_MULTICOLOR` (`shapeFlags & 0x0002`, header at `colorBandLocX/Y`). */
+  isMulticolor?: boolean;
+  /** Multicolor icon header location in bandTexture (`shape + 0x44, +0x46`). */
+  colorBandLocX?: number;
+  colorBandLocY?: number;
+  /** Optional raw contour RLE table info (`glyph + 0x20, +0x24`, present when compiled with `-contours`). */
+  contourCurveCount?: number;
+  contourStartWord?: number;
 }
 
 export interface SlugColorLayer {
@@ -220,9 +257,16 @@ export interface SlugAlternate {
 }
 
 export interface SlugSequenceRule {
+  /** Sequence feature flag (`comp=0x1, slig=0x2, rlig=0x4, dlig=0x8, hlig=0x10, afrc=0x100`). */
   featureFlag: number;
-  /** Following glyph indices (after the triggering first glyph). */
+  /** Following glyph indices (after the triggering first glyph; bit 31 = glyph class offset in `font + 0x20`). */
   matchGlyphs: number[];
+  /** Preceding backtrack glyph indices (matched backwards before the triggering glyph; bit 31 = class offset). */
+  backtrackGlyphs: number[];
+  /** Trailing lookahead glyph indices (matched after `matchGlyphs`; bit 31 = class offset). */
+  lookaheadGlyphs: number[];
+  /** `0` = consume `1 + matchGlyphs.length` glyphs; `1` = contextual single-glyph replace (consume only triggering glyph). */
+  actionCode: number;
   /** Output replacement glyph indices. */
   outputGlyphs: number[];
 }
@@ -232,23 +276,34 @@ export interface SlugGlyphData extends SlugShapeData {
   advanceWidth: number;
   verticalAdvance: number;
   leftSideBearing: number;
+  /** Vertical origin Y in em units (`glyph + 0x50` in `.slug` v7.6; also mirrored to `topSideBearing`). */
+  verticalOriginY: number;
   topSideBearing: number;
   /** Multi-layer color emoji / COLR layers (empty for monochrome glyphs). */
   colorLayers?: SlugColorLayer[];
-  /** Sorted horizontal kerning pairs where this glyph is on the left. */
+  /** Canonical decomposition slice (`glyph + 0x54` -> `font + 0x28`). */
+  decompStart?: number;
+  decompCount?: number;
+  /** Sorted horizontal kerning pairs where this glyph is on the left (`glyph + 0x64`). */
   kernStart: number;
   kernCount: number;
-  /** Base & mark attachment anchors. */
+  /** Sorted vertical kerning pairs where this glyph is on top (`glyph + 0x68`). */
+  vkernStart?: number;
+  vkernCount?: number;
+  /** Base & mark attachment anchors (`glyph + 0x5C, +0x60`). */
   baseAnchorStart: number;
   baseAnchorCount: number;
   markAnchorStart: number;
   markAnchorCount: number;
-  /** Sequence / ligature / ZWJ rules triggered by this glyph. */
+  /** Sequence / ligature / ZWJ rules triggered by this glyph (`glyph + 0x6C`). */
   sequenceStartWord: number;
   sequenceCount: number;
-  /** OpenType stylistic/case/figure alternate entries. */
+  /** OpenType stylistic/case/figure/contextual alternate entries (`glyph + 0x70`). */
   alternateStart: number;
   alternateCount: number;
+  /** Ligature caret split positions (`glyph + 0x74` -> `font + 0x48`). */
+  caretStart?: number;
+  caretCount?: number;
 }
 
 export interface SlugFontMetrics {
@@ -274,6 +329,9 @@ export interface SlugFontMetrics {
   outlineSize?: number;
   outlineMiterLimit?: number;
   outlineJoin?: 'bevel' | 'round';
+  /** Optimal bounding polygon settings from `'POLY'` property. */
+  polyVertexCount?: number;
+  polyEdgeFactor?: number;
   slantAngle: number;
   subScaleX: number;
   subScaleY: number;
@@ -311,8 +369,18 @@ export interface SlugFontData {
   getMarkAnchors(glyphIndex: number): SlugAnchor[];
   /** Lookup sequence / ligature / ZWJ rules starting with a glyph. */
   getSequenceRules(glyphIndex: number): SlugSequenceRule[];
-  /** Lookup stylistic/typographic alternates for a glyph. */
+  /** Lookup stylistic/typographic/contextual alternates for a glyph. */
   getAlternates(glyphIndex: number): SlugAlternate[];
+  /** Lookup canonical glyph decomposition (`font + 0x28`), or null if none. */
+  getDecomposition?(glyphIndex: number): number[] | null;
+  /** Lookup vertical kerning (em units) between top & bottom glyph indices (`font + 0x3C`). */
+  getVerticalKerning?(topGlyph: number, bottomGlyph: number): number;
+  /** Check whether `glyphIndex` belongs to a sorted sequence glyph class at `wordOffset` (`font + 0x20`). */
+  matchGlyphClass?(wordOffset: number, glyphIndex: number): boolean;
+  /** Lookup em-space ligature caret X positions for a glyph (`font + 0x48`). */
+  getLigatureCarets?(glyphIndex: number): number[];
+  /** Decode embedded raw quadratic curves for a glyph when compiled with `-contours` (`font + 0x24`). */
+  getContourCurves?(glyphIndex: number): QuadraticCurve[] | null;
 }
 
 /**
@@ -349,6 +417,8 @@ export interface AlbumElement {
 }
 
 export interface AlbumPicture {
+  /** Picture feature bitmask (`po + 0x00`: 0x1=Linear, 0x2=Stroke, 0x4=Gradient, 0x8=EvenOdd). */
+  flags?: number;
   canvasBounds: BoundingBox;
   contentBounds: BoundingBox;
   elements: AlbumElement[];
@@ -449,6 +519,21 @@ export interface TextLayoutOptions {
   features?: number;
   /** Stylistic set index (0 = default, 1..20). */
   styleSet?: number;
+  /** Unicode math alphabet set index (0 = default, 1..13, mutually exclusive with `styleSet`). */
+  mathSet?: number;
+  /** Enable vertical text layout (`vert` alternates + `verticalAdvance` + `verticalKerning`). */
+  vertical?: boolean;
+  /** Left and right paragraph margins inside `maxWidth` (in layout units). */
+  leftMargin?: number;
+  rightMargin?: number;
+  /** Tab stop interval in layout units (default 64, matching SlugVulkan.exe). */
+  tabInterval?: number;
+  /** Minimum tab advance in em units (default 0). */
+  minTabWidth?: number;
+  /** Optional clip rectangle in layout/object space (clips glyph quads & masks dilation on clipped edges!). */
+  clipBox?: BoundingBox;
+  /** Render soft hyphen (U+00AD) at wrapped line breaks (default true). */
+  enableSoftHyphen?: boolean;
   /** Pixel-snap baseline and cap-height for razor-sharp small UI text. Default: false. */
   pixelAlign?: boolean;
   /** Device pixel ratio used when pixelAlign is true. Default: 1. */

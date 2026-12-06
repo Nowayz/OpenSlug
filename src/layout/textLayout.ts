@@ -34,7 +34,14 @@ import {
   type RichTextStyleState,
   type StyledTextRun,
 } from './markup';
-import { isTransparentMark, reorderBidiLine, shapeArabicCodePoints } from './bidi';
+import {
+  arabicPresentationFormFallback,
+  computeArabicJoiningForms,
+  isRTLCodePoint,
+  isTransparentMark,
+  mirrorBidiBracket,
+  reorderBidiLine,
+} from './bidi';
 import { SlugMeshBuilder, type VerticalTextGradient } from '../gpu/geometry';
 
 export interface PositionedGlyphInstance {
@@ -82,6 +89,8 @@ interface CharAtom {
   glyphIndex: number;
   style: RichTextStyleState;
   isSpace: boolean;
+  isTab?: boolean;
+  isSoftHyphen?: boolean;
   isCombiningMark: boolean;
   /** Anchor-computed attachment offset relative to base glyph (in ems). */
   markOffsetX: number;
@@ -188,25 +197,27 @@ function findAlternate(font: SlugFontData, glyphIndex: number, mask: number): nu
   return null;
 }
 
+/**
+ * Exact `SlugVulkan.exe` iterative OpenType alternate selector (`0x14005B749..0x14005B8D5`):
+ * - Builds active 32-bit `.slug` alternate mask from `features`, `styleSet`, `mathSet`, and `isRtlRun`.
+ * - Iteratively scans `font.getAlternates(gid)`, matching `(activeAlts & mask) != 0` AND
+ *   `(mask < 0x01000000 || (mask >>> 24) === altSet)`, clearing matched bits and restarting on the
+ *   substituted glyph so multiple alternates compose cleanly!
+ */
 function selectAlternateGlyph(
   font: SlugFontData,
   glyphIndex: number,
   features: number,
   styleSet: number,
+  mathSet: number,
   fractionRole: 'none' | 'numr' | 'dnom' | 'slash',
-  allowOrdinal: boolean
+  allowOrdinal: boolean,
+  isRtlRun: boolean
 ): number {
   let gid = glyphIndex;
   if (font.getAlternates(gid).length === 0) return gid;
 
-  // 1. Stylistic set (highest priority when explicitly selected)
-  if (styleSet > 0) {
-    const targetMask = ((styleSet << 24) | 0x01) >>> 0;
-    const hit = findAlternate(font, gid, targetMask);
-    if (hit !== null) return hit;
-  }
-
-  // 2. Fractions numerator / slash / denominator
+  // 1. Fraction pass (`0x14005BFD0`): explicit numr/slash/dnom tags take priority on fraction runs
   if (fractionRole === 'numr' || fractionRole === 'slash') {
     const hit = findAlternate(font, gid, 0x02000200) ?? findAlternate(font, gid, 0x01000200);
     if (hit !== null) return hit;
@@ -215,130 +226,157 @@ function selectAlternateGlyph(
     if (hit !== null) return hit;
   }
 
-  // 3. Superscript / Subscript / Scientific Inferior alternates
-  if (features & TextFeatureFlags.Superscript) {
-    const hit = findAlternate(font, gid, 0x00200000);
-    if (hit !== null) return hit;
+  // 2. Build exact 32-bit `SlugVulkan.exe` alternateFlags bitmask
+  let activeAlts = 0;
+  let altSet = 0;
+  if (styleSet > 0) {
+    activeAlts |= 0x00000001;
+    altSet = styleSet;
+  } else if (mathSet > 0) {
+    activeAlts |= 0x00000800;
+    altSet = mathSet;
   }
-  if (features & TextFeatureFlags.Subscript) {
-    const hit = findAlternate(font, gid, 0x00100000) ?? findAlternate(font, gid, 0x00400000);
-    if (hit !== null) return hit;
-  }
+  if (features & TextFeatureFlags.Historical) activeAlts |= 0x00000002;
+  if (features & TextFeatureFlags.SmallCaps) activeAlts |= 0x00000004;
+  if (features & TextFeatureFlags.CapsToSmallCaps) activeAlts |= 0x00000008;
+  if (features & TextFeatureFlags.Titling) activeAlts |= 0x00000010;
+  if (features & TextFeatureFlags.Unicase) activeAlts |= 0x00000020;
+  if (features & TextFeatureFlags.CaseSensitive) activeAlts |= 0x00000040;
+  if (features & TextFeatureFlags.SlashedZero) activeAlts |= 0x00000080;
+  if (features & TextFeatureFlags.HyphenMinus) activeAlts |= 0x00000100;
+  if (features & TextFeatureFlags.Dotless) activeAlts |= 0x00000400;
+  if (isRtlRun && (features & TextFeatureFlags.RtlMirror)) activeAlts |= 0x00004000;
+  if (features & TextFeatureFlags.LiningFigures) activeAlts |= 0x00010000;
+  if (features & TextFeatureFlags.OldStyleFigures) activeAlts |= 0x00020000;
+  if (features & TextFeatureFlags.TabularFigures) activeAlts |= 0x00040000;
+  if (features & TextFeatureFlags.ProportionalFigures) activeAlts |= 0x00080000;
+  if (features & TextFeatureFlags.Subscript) activeAlts |= 0x00100000 | 0x00400000;
+  if (features & TextFeatureFlags.Superscript) activeAlts |= 0x00200000;
+  if (allowOrdinal && (features & TextFeatureFlags.Ordinals)) activeAlts |= 0x00800000;
 
-  // 4. Contextual Ordinals (e.g. st, nd, rd, th after digits)
-  if (allowOrdinal && (features & TextFeatureFlags.Ordinals)) {
-    const hit = findAlternate(font, gid, 0x00800000);
-    if (hit !== null) return hit;
-  }
+  if (activeAlts === 0) return gid;
 
-  // 5. Small Caps / Caps to Small Caps / Case-Sensitive / Unicase / Titling / Historical / Slashed Zero
-  if (features & TextFeatureFlags.SmallCaps) {
-    const hit = findAlternate(font, gid, 0x00000004);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.CapsToSmallCaps) {
-    const hit = findAlternate(font, gid, 0x00000008);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.CaseSensitive) {
-    const hit = findAlternate(font, gid, 0x00000040);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.Unicase) {
-    const hit = findAlternate(font, gid, 0x00000020);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.Titling) {
-    const hit = findAlternate(font, gid, 0x00000010);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.Historical) {
-    const hit = findAlternate(font, gid, 0x00000002);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.SlashedZero) {
-    const hit = findAlternate(font, gid, 0x00000080);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.HyphenMinus) {
-    const hit = findAlternate(font, gid, 0x00000100);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.Dotless) {
-    const hit = findAlternate(font, gid, 0x00000400);
-    if (hit !== null) gid = hit;
-  }
-
-  // 6. Figure styles — chained so Old-Style + Proportional combine cleanly (e.g. onum -> pnum)
-  if (features & TextFeatureFlags.OldStyleFigures) {
-    const hit = findAlternate(font, gid, 0x00020000);
-    if (hit !== null) gid = hit;
-  } else if (features & TextFeatureFlags.LiningFigures) {
-    const hit = findAlternate(font, gid, 0x00010000);
-    if (hit !== null) gid = hit;
-  }
-  if (features & TextFeatureFlags.ProportionalFigures) {
-    const hit = findAlternate(font, gid, 0x00080000);
-    if (hit !== null) gid = hit;
-  } else if (features & TextFeatureFlags.TabularFigures) {
-    const hit = findAlternate(font, gid, 0x00040000);
-    if (hit !== null) gid = hit;
+  // Iterative scan matching `SlugVulkan.exe` 0x14005B780..0x14005B8DA (guard max 8 hops)
+  for (let hop = 0; hop < 8 && activeAlts !== 0; hop++) {
+    const alts = font.getAlternates(gid);
+    let substituted = false;
+    for (let i = 0; i < alts.length; i++) {
+      const mask = alts[i].featureMask;
+      if ((activeAlts & mask) === 0) continue;
+      if (mask >= 0x01000000 && (mask >>> 24) !== altSet) continue;
+      gid = alts[i].glyphIndex;
+      activeAlts &= ~mask;
+      substituted = true;
+      break;
+    }
+    if (!substituted) break;
   }
 
   return gid;
 }
 
+/** Compute exact `.slug` 16-bit sequence feature mask (`comp|slig|rlig|dlig|hlig|afrc`). */
+function computeSequenceMask(features: number): number {
+  let m = 0;
+  if (features & TextFeatureFlags.Composition) m |= 0x0001;
+  if (features & TextFeatureFlags.Ligatures) m |= 0x0002;
+  if (features & TextFeatureFlags.RequiredLigatures) m |= 0x0004;
+  if (features & TextFeatureFlags.DiscretionaryLigatures) m |= 0x0008;
+  if (features & TextFeatureFlags.HistoricalLigatures) m |= 0x0010;
+  if (features & TextFeatureFlags.Fractions) m |= 0x0100;
+  return m;
+}
+
+/** Match a sequence pattern word against `glyphIndex` (exact glyph OR `0x80000000` class in `font + 0x20`). */
+function matchSequenceWord(font: SlugFontData, word: number, glyphIndex: number): boolean {
+  if ((word & 0x80000000) !== 0) {
+    return font.matchGlyphClass ? font.matchGlyphClass(word & 0x7fffffff, glyphIndex) : false;
+  }
+  return word === glyphIndex;
+}
+
 /**
- * Shape a sequence of resolved CharAtoms belonging to the same font using `.slug` sequence rules
- * (handles standard ligatures like `fi`, `fl`, `ffi` AND multi-codepoint Emoji ZWJ & skin-tone modifiers!).
+ * Execute a single OpenType sequence sub-pass matching `SlugVulkan.exe` `0x140058410` + `0x14005B1F0`:
+ * supports match, backtrack (`font + 0x20` class sets), lookahead, feature bitmasks, and
+ * `actionCode` (`0` = consume `1 + matchCount`; `1` = contextual single-glyph replace, e.g. dotless `ı` + accent!).
  */
-function applySequenceSubstitutions(atoms: CharAtom[]): CharAtom[] {
+function runSequencePass(atoms: CharAtom[], passMask: number, stripControls: boolean): CharAtom[] {
   const out: CharAtom[] = [];
   let i = 0;
 
   while (i < atoms.length) {
     const a = atoms[i];
-    const ligEnabled = (a.style.features & TextFeatureFlags.Ligatures) !== 0;
+    let activeMask = computeSequenceMask(a.style.features) & passMask;
+    // Always preserve emoji ZWJ/skin-tone composition sequences even if user disables Latin ligatures
+    if (a.codePoint >= 0x2000 && (passMask & 0x0001)) {
+      activeMask |= 0x0001;
+    }
 
-    // Even when ligatures are disabled, emoji ZWJ/skin-tone sequences (codepoints > 0x2000) still shape
-    const rules =
-      ligEnabled || a.codePoint >= 0x2000 ? a.font.getSequenceRules(a.glyphIndex) : [];
-
+    const rules = activeMask !== 0 && a.glyphIndex >= 0 ? a.font.getSequenceRules(a.glyphIndex) : [];
     let matched = false;
-    if (rules.length > 0 && i + 1 < atoms.length) {
-      // Rules in `.slug` are ordered longest-match-first
-      for (const rule of rules) {
-        const mLen = rule.matchGlyphs.length;
-        if (mLen === 0 || i + mLen >= atoms.length) continue;
 
-        let ok = true;
-        for (let k = 0; k < mLen; k++) {
-          const nextAtom = atoms[i + 1 + k];
-          if (nextAtom.font !== a.font || nextAtom.glyphIndex !== rule.matchGlyphs[k]) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok && rule.outputGlyphs.length > 0) {
-          for (const outGid of rule.outputGlyphs) {
-            const g = a.font.glyphs[outGid];
-            if (!g) continue;
-            out.push({
-              ...a,
-              glyphIndex: outGid,
-              advanceEm: g.advanceWidth,
-            });
-          }
-          i += 1 + mLen;
-          matched = true;
+    for (let r = 0; r < rules.length; r++) {
+      const rule = rules[r];
+      if ((rule.featureFlag & activeMask) === 0) continue;
+
+      const mLen = rule.matchGlyphs.length;
+      const bLen = rule.backtrackGlyphs.length;
+      const lLen = rule.lookaheadGlyphs.length;
+
+      if (i + mLen + lLen >= atoms.length) continue;
+      if (bLen > out.length) continue;
+
+      let ok = true;
+      // 1. Match forward glyphs
+      for (let k = 0; k < mLen; k++) {
+        const nextAtom = atoms[i + 1 + k];
+        if (nextAtom.font !== a.font || !matchSequenceWord(a.font, rule.matchGlyphs[k], nextAtom.glyphIndex)) {
+          ok = false;
           break;
         }
       }
+      if (!ok) continue;
+
+      // 2. Match backtrack glyphs (walking backwards in already-emitted `out`, matching 0x140058528)
+      for (let k = 0; k < bLen; k++) {
+        const prevAtom = out[out.length - 1 - k];
+        if (prevAtom.font !== a.font || !matchSequenceWord(a.font, rule.backtrackGlyphs[k], prevAtom.glyphIndex)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      // 3. Match lookahead glyphs (following `i + mLen`)
+      for (let k = 0; k < lLen; k++) {
+        const laAtom = atoms[i + 1 + mLen + k];
+        if (laAtom.font !== a.font || !matchSequenceWord(a.font, rule.lookaheadGlyphs[k], laAtom.glyphIndex)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok || rule.outputGlyphs.length === 0) continue;
+
+      for (const outGid of rule.outputGlyphs) {
+        const g = a.font.glyphs[outGid];
+        if (!g) continue;
+        out.push({
+          ...a,
+          glyphIndex: outGid,
+          advanceEm: g.advanceWidth,
+        });
+      }
+      // Exact SlugVulkan.exe 0x140058623 actionCode: 1 replaces ONLY triggering glyph `i`; 0 consumes `1 + mLen`
+      i += rule.actionCode === 1 ? 1 : 1 + mLen;
+      matched = true;
+      break;
     }
 
     if (!matched) {
-      // Skip bare ZWJ / variation selector U+FE0F if it wasn't consumed by a sequence
-      if (a.codePoint === 0x200d || a.codePoint === 0xfe0f || a.codePoint === 0x200e || a.codePoint === 0x200f) {
+      if (
+        stripControls &&
+        (a.codePoint === 0x200d || a.codePoint === 0x200c || a.codePoint === 0xfe0f || a.codePoint === 0x200e || a.codePoint === 0x200f)
+      ) {
         i++;
         continue;
       }
@@ -347,6 +385,16 @@ function applySequenceSubstitutions(atoms: CharAtom[]): CharAtom[] {
     }
   }
   return out;
+}
+
+/**
+ * Two-pass OpenType contextual sequence & ligature shaper matching `SlugVulkan.exe` `0x14005B1F0`:
+ * - Sub-pass 1 (`0x0001`): `comp`/`ccmp` required glyph compositions & contextual substitutions
+ * - Sub-pass 2 (`0xFFFE`): `slig`, `rlig`, `dlig`, `hlig`, `afrc` ligatures & fractions
+ */
+function applySequenceSubstitutions(atoms: CharAtom[]): CharAtom[] {
+  const afterComp = runSequencePass(atoms, 0x0001, false);
+  return runSequencePass(afterComp, 0xfffe, true);
 }
 
 /**
@@ -470,11 +518,15 @@ export function layoutText(
     strikethrough: false,
     features: options.features ?? TextFeatureFlags.Default,
     styleSet: options.styleSet ?? 0,
+    mathSet: options.mathSet ?? 0,
     align: options.align ?? 'left',
     indent: options.indent ?? 0,
+    leftMargin: options.leftMargin ?? 0,
+    rightMargin: options.rightMargin ?? 0,
     paragraphSpacing: options.paragraphSpacing ?? 1.0,
     laymul: options.laymul ?? false,
     gridMode: options.gridMode ?? false,
+    vertical: options.vertical ?? false,
     shadowOffsetX: options.effects?.shadowOffsetX ?? 0,
     shadowOffsetY: options.effects?.shadowOffsetY ?? 0,
     shadowColor: baseShadowColor,
@@ -522,6 +574,10 @@ export function layoutText(
   const originX = options.originX ?? 0;
   const maxWidth = options.maxWidth ?? 0;
   const baseDir = options.direction ?? 'ltr';
+  const tabInterval = options.tabInterval ?? 64;
+  const minTabWidth = options.minTabWidth ?? 0;
+  const clipBox = options.clipBox;
+  const enableSoftHyphen = options.enableSoftHyphen ?? true;
 
   let globalCharIndex = 0;
   let totalLines = 0;
@@ -545,19 +601,21 @@ export function layoutText(
     const paraRuns = paragraphs[pIdx];
     const paraStyle = paraRuns[0]?.style ?? baseState;
 
-    // 1. Convert paragraph runs into shaped CharAtoms
+    // 1. Convert paragraph runs into shaped CharAtoms (exact 5-stage SlugVulkan.exe pipeline!)
     const rawAtoms: CharAtom[] = [];
+    let lastBaseFont: SlugFontData | null = null;
     for (const run of paraRuns) {
-      let cps = toCodePoints(run.text);
-      if (run.style.features & TextFeatureFlags.CursiveJoining) {
-        cps = shapeArabicCodePoints(cps, true);
-      }
+      const cps = toCodePoints(run.text);
+      const arabicJoinForms =
+        (run.style.features & TextFeatureFlags.CursiveJoining)
+          ? computeArabicJoiningForms(cps)
+          : null;
 
-      // Detect simple ASCII fraction runs when `Fractions` feature is active (e.g. `123/456`)
+      // Detect simple ASCII/Unicode fraction runs when `Fractions` feature is active (e.g. `123/456`)
       const fracRoles = new Array<'none' | 'numr' | 'dnom' | 'slash'>(cps.length).fill('none');
       if (run.style.features & TextFeatureFlags.Fractions) {
         for (let k = 0; k < cps.length; k++) {
-          if (cps[k] === 0x2f /* '/' */) {
+          if (cps[k] === 0x2f /* '/' */ || cps[k] === 0x2044 /* '⁄' */) {
             let l = k - 1;
             while (l >= 0 && cps[l] >= 0x30 && cps[l] <= 0x39) fracRoles[l--] = 'numr';
             let r = k + 1;
@@ -569,15 +627,43 @@ export function layoutText(
         }
       }
 
+      const runHasRtl = baseDir === 'rtl' || cps.some((c) => isRTLCodePoint(c));
+
       for (let k = 0; k < cps.length; k++) {
-        const cp = cps[k];
-        const { font, glyphIndex: rawGid } = resolveFontForCodePoint(
-          cp,
-          primaryFont,
-          run.style.fontKey,
-          options.fonts,
-          options.fallbackFonts
-        );
+        let cp = cps[k];
+        // Strip ZWNJ after computing Arabic joining forms so it never draws a tofu glyph
+        if (cp === 0x200c) continue;
+
+        const isMark = isUnicodeCombiningMark(cp) || isTransparentMark(cp);
+        const isSoftHyphen = cp === 0x00ad;
+
+        // BiDi paired bracket mirroring in RTL runs (`SlugVulkan.exe` 0x14004CB60)
+        if (runHasRtl && (run.style.features & TextFeatureFlags.Bidi)) {
+          const mirrored = mirrorBidiBracket(cp);
+          if (mirrored !== cp && (baseDir === 'rtl' || (k > 0 && isRTLCodePoint(cps[k - 1])) || (k + 1 < cps.length && isRTLCodePoint(cps[k + 1])))) {
+            cp = mirrored;
+          }
+        }
+
+        // Combining marks first try the preceding base's font so mark anchors stay in the same font (`0x14005b7de`)
+        let font: SlugFontData;
+        let rawGid: number;
+        if (isMark && lastBaseFont) {
+          const markInBase = lastBaseFont.getGlyphIndex(cp);
+          if (markInBase !== 0) {
+            font = lastBaseFont;
+            rawGid = markInBase;
+          } else {
+            const resolved = resolveFontForCodePoint(cp, primaryFont, run.style.fontKey, options.fonts, options.fallbackFonts);
+            font = resolved.font;
+            rawGid = resolved.glyphIndex;
+          }
+        } else {
+          const resolved = resolveFontForCodePoint(cp, primaryFont, run.style.fontKey, options.fonts, options.fallbackFonts);
+          font = resolved.font;
+          rawGid = resolved.glyphIndex;
+          if (!isMark) lastBaseFont = font;
+        }
 
         let gid = rawGid;
         let extraScaleX = 1;
@@ -598,15 +684,17 @@ export function layoutText(
           }
         }
 
-        // Check OpenType alternates
+        // Pass 2a: Iterative OpenType alternates (`0x14005B749`)
         if (gid !== 0) {
           const altGid = selectAlternateGlyph(
             font,
             gid,
             run.style.features,
             run.style.styleSet,
+            run.style.mathSet,
             fracRoles[k],
-            isOrdinalLetter
+            isOrdinalLetter,
+            runHasRtl
           );
           if (altGid !== gid) {
             gid = altGid;
@@ -646,6 +734,28 @@ export function layoutText(
           }
         }
 
+        // Pass 2c: Vertical forms (`0x14005BA86`, `vert` tag `0x08000000`)
+        if (gid !== 0 && (run.style.vertical || (run.style.features & TextFeatureFlags.VerticalForms))) {
+          const vertAlt = findAlternate(font, gid, 0x08000000);
+          if (vertAlt !== null) gid = vertAlt;
+        }
+
+        // Pass 3: Native `.slug` Arabic contextual joining (`0x14005BE54`: init/medi/fina/isol alternates),
+        // with Unicode Presentation Forms-B fallback for runtime TTFs lacking GSUB alternates!
+        const joinTag = arabicJoinForms ? arabicJoinForms[k] : 0;
+        if (joinTag !== 0 && gid !== 0) {
+          const nativeAlt = findAlternate(font, gid, joinTag);
+          if (nativeAlt !== null) {
+            gid = nativeAlt;
+          } else if (joinTag !== 0x04000000) {
+            const pfbCp = arabicPresentationFormFallback(cp, joinTag);
+            if (pfbCp !== null) {
+              const pfbGid = font.getGlyphIndex(pfbCp);
+              if (pfbGid !== 0) gid = pfbGid;
+            }
+          }
+        }
+
         // Apply multi-level script transforms (`{#script(-1)}`, `{#script(2)}`, etc.)
         if (run.style.scriptLevel !== 0) {
           const depth = Math.abs(run.style.scriptLevel);
@@ -663,46 +773,65 @@ export function layoutText(
           extraOffsetY += offY;
         }
 
-        const g = font.glyphs[gid];
-        const isSpace = cp === 0x20 || cp === 0x09;
-        const isMark = isUnicodeCombiningMark(cp) || isTransparentMark(cp);
-        // Never draw a .notdef tofu glyph for whitespace when an emoji/symbol font omits U+0020
-        const effectiveGid = isSpace && gid === 0 ? -1 : gid;
-        const effectiveAdv =
-          effectiveGid < 0
-            ? cp === 0x09 ? 1.2 : 0.32
-            : g
-              ? g.advanceWidth
-              : 0;
-        rawAtoms.push({
-          codePoint: cp,
-          charIndex: globalCharIndex++,
-          font,
-          glyphIndex: effectiveGid,
-          style: run.style,
-          isSpace,
-          isCombiningMark: isMark,
-          markOffsetX: 0,
-          markOffsetY: 0,
-          extraScaleX,
-          extraScaleY,
-          extraOffsetX,
-          extraOffsetY,
-          advanceEm: effectiveAdv,
-        });
+        // Pass 2b: Canonical glyph decomposition (`0x14005B902`, `font + 0x28` / `glyph + 0x54`)
+        const decomp =
+          gid !== 0 && (run.style.features & TextFeatureFlags.Decomposition) && font.getDecomposition
+            ? font.getDecomposition(gid)
+            : null;
+        const expandedGids = decomp && decomp.length > 0 ? decomp : [gid];
+
+        const isTab = cp === 0x09;
+        const isSpace = cp === 0x20 || isTab;
+        const charIdx = globalCharIndex++;
+
+        for (let di = 0; di < expandedGids.length; di++) {
+          const curGid = expandedGids[di];
+          const g = font.glyphs[curGid];
+          const effectiveGid = (isSpace || isSoftHyphen) && curGid === 0 ? -1 : isSoftHyphen ? -1 : curGid;
+          const decompIsMark =
+            di === 0 ? isMark : (isMark || (effectiveGid > 0 && font.getMarkAnchors(effectiveGid).length > 0));
+          const effectiveAdv =
+            isSoftHyphen
+              ? 0
+              : effectiveGid < 0
+                ? isTab ? 1.2 : 0.32
+                : g
+                  ? g.advanceWidth
+                  : 0;
+          rawAtoms.push({
+            codePoint: cp,
+            charIndex: charIdx,
+            font,
+            glyphIndex: effectiveGid,
+            style: run.style,
+            isSpace,
+            isTab,
+            isSoftHyphen,
+            isCombiningMark: decompIsMark,
+            markOffsetX: 0,
+            markOffsetY: 0,
+            extraScaleX,
+            extraScaleY,
+            extraOffsetX,
+            extraOffsetY,
+            advanceEm: effectiveAdv,
+          });
+        }
       }
     }
 
-    // 2. Apply sequence substitutions (ligatures, emoji ZWJ, skin-tone modifiers) & combining mark anchoring
+    // 2. Two-pass OpenType sequence substitutions (`comp`/`ccmp` -> `slig`/`rlig`/`dlig`/`hlig`/`afrc`) & 16-deep mark anchoring
     const shaped = applySequenceSubstitutions(rawAtoms);
     attachCombiningMarks(shaped);
 
-    // 3. Word wrapping into lines
+    // 3. Word wrapping into lines (respecting leftMargin, rightMargin, firstLineIndent, and soft hyphens U+00AD!)
+    const effMaxWidth = maxWidth > 0 ? Math.max(1, maxWidth - paraStyle.leftMargin - paraStyle.rightMargin) : 0;
     const wrappedLines: CharAtom[][] = [];
-    if (maxWidth > 0 && shaped.length > 0) {
+    if (effMaxWidth > 0 && shaped.length > 0) {
       let line: CharAtom[] = [];
       let lineW = paraStyle.indent * paraStyle.fontSize;
       let lastBreakIdx = -1;
+      let lastBreakIsSoftHyphen = false;
 
       for (let i = 0; i < shaped.length; i++) {
         const a = shaped[i];
@@ -716,12 +845,30 @@ export function layoutText(
 
         if (a.isSpace) {
           lastBreakIdx = line.length;
+          lastBreakIsSoftHyphen = false;
+        } else if (a.isSoftHyphen && enableSoftHyphen) {
+          lastBreakIdx = line.length;
+          lastBreakIsSoftHyphen = true;
         }
 
-        if (lineW + adv > maxWidth && line.length > 0 && !a.isSpace && !a.isCombiningMark) {
+        if (lineW + adv > effMaxWidth && line.length > 0 && !a.isSpace && !a.isCombiningMark && !a.isSoftHyphen) {
           if (lastBreakIdx > 0) {
-            // Break cleanly at last space
-            wrappedLines.push(line.slice(0, lastBreakIdx));
+            const brokenLine = line.slice(0, lastBreakIdx);
+            if (lastBreakIsSoftHyphen) {
+              // Materialize visible hyphen at wrapped soft-hyphen break (`SlugVulkan.exe` bit 19!)
+              const sh = line[lastBreakIdx];
+              const hyphGid = sh.font.getGlyphIndex(0x002d);
+              if (hyphGid !== 0) {
+                brokenLine.push({
+                  ...sh,
+                  codePoint: 0x002d,
+                  glyphIndex: hyphGid,
+                  isSoftHyphen: false,
+                  advanceEm: sh.font.glyphs[hyphGid]?.advanceWidth ?? 0.33,
+                });
+              }
+            }
+            wrappedLines.push(brokenLine);
             const rest = line.slice(lastBreakIdx + 1);
             line = rest;
             line.push(a);
@@ -732,6 +879,7 @@ export function layoutText(
               lineW += ra.advanceEm * ra.extraScaleX * ra.style.fontSize * ra.style.stretch;
             }
             lastBreakIdx = -1;
+            lastBreakIsSoftHyphen = false;
             continue;
           } else {
             // Hard break long word
@@ -739,6 +887,7 @@ export function layoutText(
             line = [a];
             lineW = adv;
             lastBreakIdx = -1;
+            lastBreakIsSoftHyphen = false;
             continue;
           }
         }
@@ -801,18 +950,22 @@ export function layoutText(
       }
 
       const align = lineAtoms[0]?.style.align ?? paraStyle.align;
-      let penX = originX + (lIdx === 0 ? paraStyle.indent * paraStyle.fontSize : 0);
+      const lineOriginX = originX + paraStyle.leftMargin;
+      let penX = lineOriginX + (lIdx === 0 ? paraStyle.indent * paraStyle.fontSize : 0);
+      let penY = cursorY;
       let extraSpaceWidth = 0;
 
-      if (maxWidth > 0) {
-        if (align === 'center') penX += (maxWidth - lineWidth) * 0.5;
-        else if (align === 'right') penX += maxWidth - lineWidth;
-        else if (align === 'justify' && lIdx < wrappedLines.length - 1 && spaceCount > 0 && lineWidth < maxWidth) {
-          extraSpaceWidth = (maxWidth - lineWidth) / spaceCount;
+      if (!paraStyle.vertical) {
+        if (effMaxWidth > 0) {
+          if (align === 'center') penX += (effMaxWidth - lineWidth) * 0.5;
+          else if (align === 'right') penX += effMaxWidth - lineWidth;
+          else if (align === 'justify' && lIdx < wrappedLines.length - 1 && spaceCount > 0 && lineWidth < effMaxWidth) {
+            extraSpaceWidth = (effMaxWidth - lineWidth) / spaceCount;
+          }
+        } else {
+          if (align === 'center') penX -= lineWidth * 0.5;
+          else if (align === 'right') penX -= lineWidth;
         }
-      } else {
-        if (align === 'center') penX -= lineWidth * 0.5;
-        else if (align === 'right') penX -= lineWidth;
       }
 
       // Emit positioned glyphs and track underline / strikethrough spans
@@ -901,10 +1054,16 @@ export function layoutText(
         const prev = i > 0 ? lineAtoms[i - 1] : null;
         let kern = 0;
         if (!a.style.gridMode && prev && prev.font === a.font && (a.style.features & TextFeatureFlags.Kerning)) {
-          kern = a.font.getKerning(prev.glyphIndex, a.glyphIndex);
+          kern = a.style.vertical
+            ? (a.font.getVerticalKerning ? a.font.getVerticalKerning(prev.glyphIndex, a.glyphIndex) : 0)
+            : a.font.getKerning(prev.glyphIndex, a.glyphIndex);
         }
         const track = !a.style.gridMode && i > 0 && !a.isCombiningMark ? a.style.tracking : 0;
-        penX += (kern + track) * a.style.fontSize * a.style.stretch;
+        if (a.style.vertical) {
+          penY -= ySign * (kern + track) * a.style.fontSize;
+        } else {
+          penX += (kern + track) * a.style.fontSize * a.style.stretch;
+        }
 
         // Track underline & strikethrough spans
         if (a.style.underline) {
@@ -922,18 +1081,34 @@ export function layoutText(
           strikeStyle = null;
         }
 
+        // Exact SlugVulkan.exe tab-stop snapping (`0x140052C69..0x140052D33`)
+        if (a.isTab && tabInterval > 0) {
+          const xRel = Math.abs(penX + a.style.fontSize * a.style.stretch * minTabWidth - lineOriginX);
+          penX = lineOriginX + (Math.floor(xRel / tabInterval) + 1) * tabInterval;
+          continue;
+        }
+        if (a.isSoftHyphen) continue;
+
         const glyph = a.glyphIndex >= 0 ? a.font.glyphs[a.glyphIndex] : undefined;
         const gridStep = (a.style.tracking !== 0 ? a.style.tracking : 1.0) * a.style.fontSize * a.style.stretch;
         const adv = a.style.gridMode
           ? gridStep
           : a.advanceEm * a.extraScaleX * a.style.fontSize * a.style.stretch;
+        const vAdvEm = glyph && glyph.verticalAdvance > 0 ? glyph.verticalAdvance : 1.0;
+        const vAdv = vAdvEm * a.extraScaleY * a.style.fontSize;
 
-        let gx = penX + (a.style.offsetX + a.extraOffsetX + a.markOffsetX) * a.style.fontSize * a.style.stretch;
-        if (a.style.gridMode && glyph) {
+        let gx =
+          penX +
+          (a.style.offsetX + a.extraOffsetX + a.markOffsetX) * a.style.fontSize * a.style.stretch +
+          a.markOffsetY * a.style.fontSize * a.style.skew;
+        if ((a.style.gridMode || a.style.vertical) && glyph) {
           const sxGrid = a.style.fontSize * a.style.stretch * a.extraScaleX;
           gx -= 0.5 * (glyph.bounds.minX + glyph.bounds.maxX) * sxGrid;
         }
-        const gy = cursorY + ySign * (a.style.offsetY + a.extraOffsetY + a.markOffsetY) * a.style.fontSize;
+        const vOrigY = a.style.vertical && glyph ? (glyph.verticalOriginY || 0) : 0;
+        const gy =
+          (a.style.vertical ? penY : cursorY) +
+          ySign * (a.style.offsetY + a.extraOffsetY + a.markOffsetY - vOrigY) * a.style.fontSize;
 
         if (glyph && !a.isSpace) {
           let sx = a.style.fontSize * a.style.stretch * a.extraScaleX;
@@ -979,8 +1154,11 @@ export function layoutText(
 
           const baseTransform: Affine2D = { m00, m01, m10, m11, tx: posX, ty: posY };
 
-          // Check for COLR/CPAL multicolor emoji layers
-          const layers = a.font.getColorLayers(a.glyphIndex);
+          // Check for COLR/CPAL multicolor emoji layers (gated by `lay(bool)` / `TextFeatureFlags.ColorLayers`)
+          const layers =
+            (a.style.features & TextFeatureFlags.ColorLayers) !== 0
+              ? a.font.getColorLayers(a.glyphIndex)
+              : null;
           if (layers && layers.length > 0) {
             for (const layer of layers) {
               const lg = a.font.glyphs[layer.glyphIndex];
@@ -1099,7 +1277,11 @@ export function layoutText(
           if (bMaxY > totalBounds.maxY) totalBounds.maxY = bMaxY;
         }
 
-        penX += adv + (a.isSpace ? extraSpaceWidth : 0);
+        if (a.style.vertical) {
+          penY -= ySign * vAdv;
+        } else {
+          penX += adv + (a.isSpace ? extraSpaceWidth : 0);
+        }
       }
 
       if (underStartX !== null && underStyle) {
@@ -1114,19 +1296,19 @@ export function layoutText(
 
   // 5. Pack vertices in back-to-front painter's order: Shadows -> Outlines -> Fills -> Decorations!
   for (const inst of shadowGlyphs) {
-    getBuilder(inst.font).addShape(inst.glyph, inst.transform, inst.color, inst.gradient);
+    getBuilder(inst.font).addShape(inst.glyph, inst.transform, inst.color, inst.gradient, clipBox);
   }
   for (const dec of shadowDecorations) {
     getBuilder(dec.font).addSolidQuad(dec.x, dec.y, dec.width, dec.height, dec.color, dec.skew, dec.gradient, dec.emY0, dec.emY1);
   }
   for (const inst of outlineGlyphs) {
-    getBuilder(inst.font).addShape(inst.glyph, inst.transform, inst.color, inst.gradient);
+    getBuilder(inst.font).addShape(inst.glyph, inst.transform, inst.color, inst.gradient, clipBox);
   }
   for (const dec of outlineDecorations) {
     getBuilder(dec.font).addSolidQuad(dec.x, dec.y, dec.width, dec.height, dec.color, dec.skew, dec.gradient, dec.emY0, dec.emY1);
   }
   for (const inst of fillGlyphs) {
-    getBuilder(inst.font).addShape(inst.glyph, inst.transform, inst.color, inst.gradient);
+    getBuilder(inst.font).addShape(inst.glyph, inst.transform, inst.color, inst.gradient, clipBox);
   }
   for (const dec of decorations) {
     getBuilder(dec.font).addSolidQuad(dec.x, dec.y, dec.width, dec.height, dec.color, dec.skew, dec.gradient, dec.emY0, dec.emY1);

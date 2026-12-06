@@ -148,19 +148,75 @@ export class SlugMeshBuilder {
     shape: SlugShapeData,
     transform: Affine2D,
     color: ColorRGBA,
-    gradient?: VerticalTextGradient
+    gradient?: VerticalTextGradient,
+    clipBox?: BoundingBox
   ): void {
     if (shape.bandCountX === 0 || shape.bandCountY === 0) return;
 
+    const isMulticolor = shape.isMulticolor === true;
     if (shape.shaderFlags & GlyphShaderFlags.Linear) this.shaderFlags |= ShaderFlags.Linear;
+    if (isMulticolor) this.shaderFlags |= ShaderFlags.Multicolor;
     if (shape.shaderFlags & GlyphShaderFlags.EvenOdd) this.shaderFlags |= ShaderFlags.EvenOdd;
     if (shape.shaderFlags >>> GlyphShaderFlags.GradientShift) this.shaderFlags |= ShaderFlags.Gradient;
 
+    const { m00, m01, m10, m11, tx, ty } = transform;
     const polyLen = shape.polygon.length >>> 1;
     let emPts: Float32Array;
     let nVerts: number;
     let useCustomTri = false;
-    if (polyLen >= 3) {
+    let clipMaskX: Float32Array | null = null;
+    let clipMaskY: Float32Array | null = null;
+
+    // Exact SlugVulkan.exe 0x140056770 clip-box handling:
+    // For axis-aligned clips (`m01 == 0 && m10 == 0`), clip bbox quad in em space and mask dilation on clipped edges!
+    if (clipBox && Math.abs(m01) < 1e-7 && Math.abs(m10) < 1e-7 && Math.abs(m00) > 1e-9 && Math.abs(m11) > 1e-9) {
+      let x0 = shape.bounds.minX;
+      let y0 = shape.bounds.minY;
+      let x1 = shape.bounds.maxX;
+      let y1 = shape.bounds.maxY;
+      let ox0 = m00 * x0 + tx;
+      let ox1 = m00 * x1 + tx;
+      let oy0 = m11 * y0 + ty;
+      let oy1 = m11 * y1 + ty;
+      const minOX = Math.min(ox0, ox1), maxOX = Math.max(ox0, ox1);
+      const minOY = Math.min(oy0, oy1), maxOY = Math.max(oy0, oy1);
+      if (maxOX <= clipBox.minX || minOX >= clipBox.maxX || maxOY <= clipBox.minY || minOY >= clipBox.maxY) {
+        return; // Completely clipped
+      }
+      const needsClip =
+        minOX < clipBox.minX || maxOX > clipBox.maxX || minOY < clipBox.minY || maxOY > clipBox.maxY;
+      if (needsClip) {
+        const mx = new Float32Array([1, 1, 1, 1]);
+        const my = new Float32Array([1, 1, 1, 1]);
+        const clampX = (ox: number, vIdxA: number, vIdxB: number): number => {
+          if (ox < clipBox.minX) { mx[vIdxA] = 0; mx[vIdxB] = 0; return (clipBox.minX - tx) / m00; }
+          if (ox > clipBox.maxX) { mx[vIdxA] = 0; mx[vIdxB] = 0; return (clipBox.maxX - tx) / m00; }
+          return (ox - tx) / m00;
+        };
+        const clampY = (oy: number, vIdxA: number, vIdxB: number): number => {
+          if (oy < clipBox.minY) { my[vIdxA] = 0; my[vIdxB] = 0; return (clipBox.minY - ty) / m11; }
+          if (oy > clipBox.maxY) { my[vIdxA] = 0; my[vIdxB] = 0; return (clipBox.maxY - ty) / m11; }
+          return (oy - ty) / m11;
+        };
+        // Quad vertices: 0=(x0,y0), 1=(x1,y0), 2=(x1,y1), 3=(x0,y1)
+        x0 = clampX(ox0, 0, 3);
+        x1 = clampX(ox1, 1, 2);
+        y0 = clampY(oy0, 0, 1);
+        y1 = clampY(oy1, 2, 3);
+        emPts = new Float32Array([x0, y0, x1, y0, x1, y1, x0, y1]);
+        nVerts = 4;
+        clipMaskX = mx;
+        clipMaskY = my;
+      } else if (polyLen >= 3) {
+        emPts = shape.polygon;
+        nVerts = polyLen;
+        useCustomTri = true;
+      } else {
+        if (x1 <= x0 || y1 <= y0) return;
+        emPts = new Float32Array([x0, y0, x1, y0, x1, y1, x0, y1]);
+        nVerts = 4;
+      }
+    } else if (polyLen >= 3) {
       emPts = shape.polygon;
       nVerts = polyLen;
       useCustomTri = true;
@@ -173,7 +229,6 @@ export class SlugMeshBuilder {
 
     // Transform polygon vertices to object space (skip degenerate non-finite shapes)
     const objPts = new Float32Array(nVerts * 2);
-    const { m00, m01, m10, m11, tx, ty } = transform;
     for (let i = 0; i < nVerts; i++) {
       const ex = emPts[i * 2];
       const ey = emPts[i * 2 + 1];
@@ -186,10 +241,15 @@ export class SlugMeshBuilder {
       objPts[i * 2 + 1] = oy;
     }
 
+    // Exact SlugVulkan.exe 0x14000F001..0x14000F2D5 `emOrigin` precision offset:
+    // Curves in `.slug` fonts with non-zero `(emOriginX, emOriginY)` are stored shifted by `-emOrigin`,
+    // so `tex.xy = emPos - emOrigin` and `bnd.zw = (emOrigin - bboxMin) * bandScale`!
+    const emOrigX = shape.emOriginX ?? 0;
+    const emOrigY = shape.emOriginY ?? 0;
     const bScaleX = Number.isFinite(shape.bandScaleX) ? shape.bandScaleX : 0;
     const bScaleY = Number.isFinite(shape.bandScaleY) ? shape.bandScaleY : 0;
-    const bOffX = Number.isFinite(shape.bounds.minX) ? -shape.bounds.minX * bScaleX : 0;
-    const bOffY = Number.isFinite(shape.bounds.minY) ? -shape.bounds.minY * bScaleY : 0;
+    const bOffX = Number.isFinite(shape.bounds.minX) ? (emOrigX - shape.bounds.minX) * bScaleX : 0;
+    const bOffY = Number.isFinite(shape.bounds.minY) ? (emOrigY - shape.bounds.minY) * bScaleY : 0;
     if (!Number.isFinite(bOffX) || !Number.isFinite(bOffY)) return;
 
     for (let i = 0; i < nVerts; i++) {
@@ -199,11 +259,19 @@ export class SlugMeshBuilder {
     // Exact SlugVulkan.exe CPU outward miter dilation normals (`0x14000F060`):
     // transforms em edges through M before normalizing & scales by sqrt(2 / max((dot+1)|b|^2, 1/1024)) * sgn(det(M))
     const normals = computeTransformedMiterNormals(emPts, nVerts, m00, m01, m10, m11);
+    if (clipMaskX && clipMaskY) {
+      for (let i = 0; i < nVerts; i++) {
+        normals[i * 2] *= clipMaskX[i];
+        normals[i * 2 + 1] *= clipMaskY[i];
+      }
+    }
     const [j00, j01, j10, j11] = invert2x2(m00, m01, m10, m11);
 
     const bandMaxX = Math.max(0, shape.bandCountX - 1);
     const bandMaxY = Math.max(0, shape.bandCountY - 1);
-    const glyphLoc = ((shape.bandLocY & 0xffff) << 16) | (shape.bandLocX & 0xffff);
+    const locX = isMulticolor && shape.colorBandLocX !== undefined ? shape.colorBandLocX : shape.bandLocX;
+    const locY = isMulticolor && shape.colorBandLocY !== undefined ? shape.colorBandLocY : shape.bandLocY;
+    const glyphLoc = ((locY & 0xffff) << 16) | (locX & 0xffff);
     const bandMaxFlags = (((bandMaxY & 0xff) | shape.shaderFlags) << 16) | (bandMaxX & 0xffff);
 
     const flatPackedColor = gradient ? 0 : packColorU32(color);
@@ -215,14 +283,15 @@ export class SlugMeshBuilder {
     const baseV = this.vCount;
     for (let i = 0; i < nVerts; i++) {
       const w = (baseV + i) * SLUG_VERTEX_WORDS;
+      const ex = emPts[i * 2];
       const ey = emPts[i * 2 + 1];
       this.f32[w + 0] = objPts[i * 2];
       this.f32[w + 1] = objPts[i * 2 + 1];
       this.f32[w + 2] = normals[i * 2];
       this.f32[w + 3] = normals[i * 2 + 1];
 
-      this.f32[w + 4] = emPts[i * 2];
-      this.f32[w + 5] = ey;
+      this.f32[w + 4] = ex - emOrigX;
+      this.f32[w + 5] = ey - emOrigY;
       this.u32[w + 6] = glyphLoc >>> 0;
       this.u32[w + 7] = bandMaxFlags >>> 0;
 
@@ -500,6 +569,10 @@ export class SlugMeshBuilder {
 export interface BuildAlbumMeshOptions {
   /** Which picture index in the album to build (default: 0). */
   pictureIndex?: number;
+  /** Optional shape index for icon-mode `.slug` files (`pictures.length === 0`, e.g. `slugicon.exe` without `-pict`). */
+  shapeIndex?: number;
+  /** Optional tint color for icon-mode `.slug` shapes (default white). */
+  color?: ColorRGBA;
   /** Optional world-space offset X/Y (default: 0, 0). */
   x?: number;
   y?: number;
@@ -513,18 +586,12 @@ export interface BuildAlbumMeshOptions {
 }
 
 /**
- * Build a GPU-ready `OpenSlugMeshData` from any picture in a `SlugAlbumData`.
+ * Build a GPU-ready `OpenSlugMeshData` from any picture (or icon-mode shape) in a `SlugAlbumData`.
  */
 export function buildAlbumMesh(
   album: SlugAlbumData,
   options: BuildAlbumMeshOptions = {}
 ): OpenSlugMeshData {
-  const picIdx = options.pictureIndex ?? 0;
-  const pic = album.pictures[picIdx];
-  if (!pic) {
-    throw new Error(`Album picture index ${picIdx} out of range (count=${album.pictures.length})`);
-  }
-
   const rootXform: Affine2D = options.transform ?? {
     m00: options.scaleX ?? 1,
     m01: 0,
@@ -534,6 +601,31 @@ export function buildAlbumMesh(
     ty: options.y ?? 0,
   };
   const opacity = options.opacity ?? 1;
+
+  // Support icon-only `.slug` files (`slugicon.exe` without `-pict`, `pictures.length === 0`)!
+  if (album.pictures.length === 0 && album.shapes.length > 0) {
+    const baseCol = options.color ?? { r: 1, g: 1, b: 1, a: 1 };
+    const col: ColorRGBA = { r: baseCol.r, g: baseCol.g, b: baseCol.b, a: baseCol.a * opacity };
+    const builder = new SlugMeshBuilder(16, 24);
+    if (options.shapeIndex !== undefined) {
+      const shape = album.shapes[options.shapeIndex];
+      if (!shape) {
+        throw new Error(`Album shape index ${options.shapeIndex} out of range (count=${album.shapes.length})`);
+      }
+      builder.addShape(shape, rootXform, col);
+    } else {
+      for (const shape of album.shapes) {
+        builder.addShape(shape, rootXform, col);
+      }
+    }
+    return builder.build();
+  }
+
+  const picIdx = options.pictureIndex ?? 0;
+  const pic = album.pictures[picIdx];
+  if (!pic) {
+    throw new Error(`Album picture index ${picIdx} out of range (count=${album.pictures.length})`);
+  }
 
   const builder = new SlugMeshBuilder(pic.elements.length * 4, pic.elements.length * 6);
   for (const elem of pic.elements) {

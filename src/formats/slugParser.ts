@@ -19,6 +19,7 @@ import {
   type AlbumMeshVertex,
   type AlbumPicture,
   type CurveTextureFormat,
+  type QuadraticCurve,
   type SlugAlbumData,
   type SlugAlternate,
   type SlugAnchor,
@@ -165,6 +166,7 @@ function parseShapeBase(view: DataView, offset: number, albumShapeFlags = 0): Sl
     bandScaleX,
     bandScaleY,
     shaderFlags,
+    isMulticolor: (albumShapeFlags & 0x0002) !== 0,
     polygon,
     polygonTriangulation,
   };
@@ -288,6 +290,10 @@ function parseFontMetrics(bytes: Uint8Array, view: DataView, base: number, count
         metrics.outlineJoin = joinFourCC === 0x524f4e44 ? 'round' : 'bevel';
         break;
       }
+      case 'POLY':
+        metrics.polyVertexCount = view.getUint32(valOff, true);
+        metrics.polyEdgeFactor = view.getFloat32(valOff + 4, true);
+        break;
     }
   }
   return metrics;
@@ -321,13 +327,17 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
   const glyphCount = view.getUint32(base + 0x14, true);
   const glyphArrayOffset = view.getUint32(base + 0x18, true);
   const outlineGlyphArrayOffset = view.getUint32(base + 0x1c, true);
-
+  const glyphClassTableRel = view.getUint32(base + 0x20, true);
+  const contourTableRel = view.getUint32(base + 0x24, true);
+  const decompTableRel = view.getUint32(base + 0x28, true);
   const colorLayerTableRel = view.getUint32(base + 0x2c, true);
   const baseAnchorTableRel = view.getUint32(base + 0x30, true);
   const markAnchorTableRel = view.getUint32(base + 0x34, true);
   const kernTableRel = view.getUint32(base + 0x38, true);
+  const vkernTableRel = view.getUint32(base + 0x3c, true);
   const seqTableRel = view.getUint32(base + 0x40, true);
   const altTableRel = view.getUint32(base + 0x44, true);
+  const caretTableRel = view.getUint32(base + 0x48, true);
 
   const metrics = parseFontMetrics(bytes, view, base, metricCount, metricOffset);
 
@@ -341,21 +351,34 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
   // Parse all 128-byte glyph records
   const glyphs = new Array<SlugGlyphData>(glyphCount);
   const glyphTableAbs = base + glyphArrayOffset;
+  const glyphClassAbs = glyphClassTableRel ? base + glyphClassTableRel : 0;
+  const contourTableAbs = contourTableRel ? base + contourTableRel : 0;
+  const decompTableAbs = decompTableRel ? base + decompTableRel : 0;
   const colorTableAbs = colorLayerTableRel ? base + colorLayerTableRel : 0;
   const baseAnchorAbs = baseAnchorTableRel ? base + baseAnchorTableRel : 0;
   const markAnchorAbs = markAnchorTableRel ? base + markAnchorTableRel : 0;
   const kernTableAbs = kernTableRel ? base + kernTableRel : 0;
+  const vkernTableAbs = vkernTableRel ? base + vkernTableRel : 0;
   const seqTableAbs = seqTableRel ? base + seqTableRel : 0;
   const altTableAbs = altTableRel ? base + altTableRel : 0;
+  const caretTableAbs = caretTableRel ? base + caretTableRel : 0;
 
   for (let i = 0; i < glyphCount; i++) {
     const go = glyphTableAbs + i * 128;
     const shape = parseShapeBase(view, go, 0);
 
-    const leftSideBearing = view.getFloat32(go + 0x40, true);
+    const contourCurveCount = view.getUint16(go + 0x20, true);
+    const contourStartWord = view.getUint32(go + 0x24, true);
+
+    // Exact SlugVulkan.exe glyph + 0x40..0x54 layout:
+    // +0x40: emOriginX, +0x44: emOriginY (curveTexture shift for fp16 precision!)
+    // +0x48: advanceWidth, +0x4C: verticalAdvance, +0x50: verticalOriginY, +0x54: decompPacked
+    const emOriginX = view.getFloat32(go + 0x40, true);
+    const emOriginY = view.getFloat32(go + 0x44, true);
     const advanceWidth = view.getFloat32(go + 0x48, true);
     const verticalAdvance = view.getFloat32(go + 0x4c, true);
-    const topSideBearing = view.getFloat32(go + 0x50, true);
+    const verticalOriginY = view.getFloat32(go + 0x50, true);
+    const decompPacked = view.getUint32(go + 0x54, true);
 
     const colorPacked = view.getUint32(go + 0x58, true);
     const colorCount = colorPacked >>> 24;
@@ -377,27 +400,40 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
     const baseAnchorPacked = view.getUint32(go + 0x5c, true);
     const markAnchorPacked = view.getUint32(go + 0x60, true);
     const kernPacked = view.getUint32(go + 0x64, true);
+    const vkernPacked = view.getUint32(go + 0x68, true);
     const seqPacked = view.getUint32(go + 0x6c, true);
     const altPacked = view.getUint32(go + 0x70, true);
+    const caretPacked = view.getUint32(go + 0x74, true);
 
     glyphs[i] = {
       ...shape,
+      emOriginX,
+      emOriginY,
+      contourCurveCount,
+      contourStartWord,
       glyphIndex: i,
       advanceWidth,
       verticalAdvance,
-      leftSideBearing,
-      topSideBearing,
+      leftSideBearing: shape.bounds.minX,
+      verticalOriginY,
+      topSideBearing: verticalOriginY,
       colorLayers,
+      decompCount: decompPacked >>> 24,
+      decompStart: decompPacked & 0x00ffffff,
       baseAnchorCount: baseAnchorPacked >>> 24,
       baseAnchorStart: baseAnchorPacked & 0x00ffffff,
       markAnchorCount: markAnchorPacked >>> 24,
       markAnchorStart: markAnchorPacked & 0x00ffffff,
       kernCount: kernPacked >>> 20,
       kernStart: kernPacked & 0x000fffff,
+      vkernCount: vkernPacked >>> 20,
+      vkernStart: vkernPacked & 0x000fffff,
       sequenceCount: seqPacked >>> 20,
       sequenceStartWord: seqPacked & 0x000fffff,
       alternateCount: altPacked >>> 20,
       alternateStart: altPacked & 0x000fffff,
+      caretCount: caretPacked >>> 24,
+      caretStart: caretPacked & 0x00ffffff,
     };
   }
 
@@ -413,6 +449,10 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
         outlineGlyphs[i] = {
           ...glyphs[i],
           ...oShape,
+          emOriginX: view.getFloat32(oo + 0x40, true),
+          emOriginY: view.getFloat32(oo + 0x44, true),
+          contourCurveCount: view.getUint16(oo + 0x20, true),
+          contourStartWord: view.getUint32(oo + 0x24, true),
         };
       }
     }
@@ -518,18 +558,41 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
         const featureFlag = w0 & 0xffff;
         if (recWords < 3 || pos + recWords * 4 > bytes.byteLength) break;
         const w1 = view.getUint32(pos + 4, true);
-        const outCount = w1 >>> 24;
         const matchCount = w1 & 0xff;
+        const backtrackCount = (w1 >>> 8) & 0xff;
+        const lookaheadCount = (w1 >>> 16) & 0xff;
+        const outCount = w1 >>> 24;
+
+        let cursor = 2;
         const matchGlyphs: number[] = [];
-        for (let m = 0; m < matchCount && 2 + m < recWords; m++) {
-          matchGlyphs.push(view.getUint32(pos + (2 + m) * 4, true));
+        for (let m = 0; m < matchCount && cursor < recWords; m++, cursor++) {
+          matchGlyphs.push(view.getUint32(pos + cursor * 4, true));
         }
+        const backtrackGlyphs: number[] = [];
+        for (let b = 0; b < backtrackCount && cursor < recWords; b++, cursor++) {
+          backtrackGlyphs.push(view.getUint32(pos + cursor * 4, true));
+        }
+        const lookaheadGlyphs: number[] = [];
+        for (let l = 0; l < lookaheadCount && cursor < recWords; l++, cursor++) {
+          lookaheadGlyphs.push(view.getUint32(pos + cursor * 4, true));
+        }
+        // Exact SlugVulkan.exe 0x140058623 layout: 1 actionCode word (0=consume match, 1=single replace) before outputs
+        const hasActionWord = cursor + 1 + outCount <= recWords;
+        const actionCode = hasActionWord ? (view.getUint32(pos + cursor * 4, true) & 0xffff) : 0;
+        if (hasActionWord) cursor++;
+
         const outputGlyphs: number[] = [];
-        const outStart = recWords - outCount;
-        for (let o = 0; o < outCount && outStart + o < recWords; o++) {
-          outputGlyphs.push(view.getUint32(pos + (outStart + o) * 4, true));
+        for (let o = 0; o < outCount && cursor < recWords; o++, cursor++) {
+          outputGlyphs.push(view.getUint32(pos + cursor * 4, true));
         }
-        out.push({ featureFlag, matchGlyphs, outputGlyphs });
+        out.push({
+          featureFlag,
+          matchGlyphs,
+          backtrackGlyphs,
+          lookaheadGlyphs,
+          actionCode,
+          outputGlyphs,
+        });
         pos += recWords * 4;
       }
       seqCache.set(glyphIndex, out);
@@ -552,6 +615,121 @@ export function parseSlugFont(buffer: ArrayBuffer | Uint8Array): SlugFontData {
       }
       altCache.set(glyphIndex, out);
       return out;
+    },
+
+    getDecomposition(glyphIndex: number): number[] | null {
+      if (decompTableAbs === 0 || glyphIndex < 0 || glyphIndex >= glyphCount) return null;
+      const g = glyphs[glyphIndex];
+      const cnt = g.decompCount ?? 0;
+      if (cnt === 0) return null;
+      const start = g.decompStart ?? 0;
+      const out = new Array<number>(cnt);
+      for (let i = 0; i < cnt; i++) {
+        const off = decompTableAbs + (start + i) * 4;
+        if (off + 4 > bytes.byteLength) return null;
+        out[i] = view.getUint32(off, true);
+      }
+      return out;
+    },
+
+    getVerticalKerning(topGlyph: number, bottomGlyph: number): number {
+      if (vkernTableAbs === 0 || topGlyph < 0 || topGlyph >= glyphCount) return 0;
+      const g = glyphs[topGlyph];
+      const cnt = g.vkernCount ?? 0;
+      if (cnt === 0) return 0;
+      let lo = g.vkernStart ?? 0;
+      let hi = lo + cnt - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const off = vkernTableAbs + mid * 8;
+        const bg = view.getUint32(off, true);
+        if (bg === bottomGlyph) return view.getFloat32(off + 4, true);
+        if (bg < bottomGlyph) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return 0;
+    },
+
+    matchGlyphClass(wordOffset: number, glyphIndex: number): boolean {
+      if (glyphClassAbs === 0) return false;
+      const off = glyphClassAbs + wordOffset * 4;
+      if (off + 4 > bytes.byteLength) return false;
+      const len = view.getInt32(off, true);
+      if (len <= 0 || off + (len + 1) * 4 > bytes.byteLength) return false;
+      // Sorted ascending glyph IDs -> binary search (exact match to SlugVulkan.exe 0x1400584e0)
+      let lo = 0;
+      let hi = len - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const v = view.getUint32(off + (mid + 1) * 4, true);
+        if (v === glyphIndex) return true;
+        if (v < glyphIndex) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return false;
+    },
+
+    getLigatureCarets(glyphIndex: number): number[] {
+      if (caretTableAbs === 0 || glyphIndex < 0 || glyphIndex >= glyphCount) return [];
+      const g = glyphs[glyphIndex];
+      const cnt = g.caretCount ?? 0;
+      if (cnt === 0) return [];
+      const start = g.caretStart ?? 0;
+      const out = new Array<number>(cnt);
+      for (let i = 0; i < cnt; i++) {
+        const off = caretTableAbs + (start + i) * 4;
+        if (off + 4 > bytes.byteLength) break;
+        out[i] = view.getFloat32(off, true);
+      }
+      return out;
+    },
+
+    getContourCurves(glyphIndex: number): QuadraticCurve[] | null {
+      if (contourTableAbs === 0 || glyphIndex < 0 || glyphIndex >= glyphCount) return null;
+      const g = glyphs[glyphIndex];
+      const totalCurves = g.contourCurveCount ?? 0;
+      if (totalCurves === 0) return null;
+      const startWord = g.contourStartWord ?? 0;
+      const curves: QuadraticCurve[] = [];
+      const emOrigX = g.emOriginX ?? 0;
+      const emOrigY = g.emOriginY ?? 0;
+      const isF32 = textures.curveFormat === 'rgba32float';
+      const cData = textures.curveData;
+      const readTexel = (tIdx: number): [number, number, number, number] => {
+        const baseF = tIdx * 4;
+        if (isF32) {
+          return [cData[baseF], cData[baseF + 1], cData[baseF + 2], cData[baseF + 3]];
+        }
+        return [
+          float16ToFloat32(cData[baseF]),
+          float16ToFloat32(cData[baseF + 1]),
+          float16ToFloat32(cData[baseF + 2]),
+          float16ToFloat32(cData[baseF + 3]),
+        ];
+      };
+
+      let wOff = startWord;
+      while (curves.length < totalCurves) {
+        const byteOff = contourTableAbs + wOff * 4;
+        if (byteOff + 4 > bytes.byteLength) break;
+        const word = view.getUint32(byteOff, true);
+        const runLen = (word >>> 24) || 1;
+        const baseTexel = word & 0x00ffffff;
+        for (let r = 0; r < runLen && curves.length < totalCurves; r++) {
+          const [x1, y1, x2, y2] = readTexel(baseTexel + r);
+          const [x3, y3] = readTexel(baseTexel + r + 1);
+          curves.push({
+            x1: x1 + emOrigX,
+            y1: y1 + emOrigY,
+            x2: x2 + emOrigX,
+            y2: y2 + emOrigY,
+            x3: x3 + emOrigX,
+            y3: y3 + emOrigY,
+          });
+        }
+        wOff++;
+      }
+      return curves;
     },
   };
 }
@@ -592,9 +770,15 @@ export function parseSlugAlbum(buffer: ArrayBuffer | Uint8Array): SlugAlbumData 
     const so = shapeTableAbs + i * 96;
     const rawFlags = view.getUint32(so + 0x40, true);
     const shape = parseShapeBase(view, so, rawFlags);
+    if (rawFlags & 0x0002) {
+      // Exact SlugVulkan.exe 0x140013954..0x14001397c: multicolor header loc is at shape + 0x44/+0x46!
+      shape.colorBandLocX = view.getUint16(so + 0x44, true);
+      shape.colorBandLocY = view.getUint16(so + 0x46, true);
+    }
     shapes[i] = shape;
 
     if (shape.shaderFlags & GlyphShaderFlags.Linear) requiredShaderFlags |= ShaderFlags.Linear;
+    if (shape.isMulticolor) requiredShaderFlags |= ShaderFlags.Multicolor;
     if (shape.shaderFlags & GlyphShaderFlags.EvenOdd) requiredShaderFlags |= ShaderFlags.EvenOdd;
     if (shape.shaderFlags >>> GlyphShaderFlags.GradientShift) requiredShaderFlags |= ShaderFlags.Gradient;
   }
@@ -607,6 +791,7 @@ export function parseSlugAlbum(buffer: ArrayBuffer | Uint8Array): SlugAlbumData 
 
   for (let p = 0; p < pictureCount; p++) {
     const po = pictureTableAbs + p * 64;
+    const flags = view.getUint32(po + 0x00, true);
     const canvasBounds = {
       minX: view.getFloat32(po + 0x04, true),
       minY: view.getFloat32(po + 0x08, true),
@@ -666,7 +851,7 @@ export function parseSlugAlbum(buffer: ArrayBuffer | Uint8Array): SlugAlbumData 
       }
     }
 
-    pictures[p] = { canvasBounds, contentBounds, elements, meshes };
+    pictures[p] = { flags, canvasBounds, contentBounds, elements, meshes };
   }
 
   // Parse pre-baked 40-byte Album Mesh vertices (e.g. SLUG_STROKE curves) & 16-bit indices

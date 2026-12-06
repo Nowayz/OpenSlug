@@ -349,14 +349,14 @@ export const SLUG_POLYGON_TRIANGULATIONS: readonly (readonly number[])[] = [
   /*  5 (0x505, N=5) */ [2, 3, 4, 2, 4, 0, 2, 0, 1],
   /*  6 (0x605, N=5) */ [3, 4, 0, 3, 0, 1, 3, 1, 2],
   /*  7 (0x705, N=5) */ [4, 0, 1, 4, 1, 2, 4, 2, 3],
-  /*  8 (0x806, N=6) */ [0, 1, 2, 2, 3, 4, 4, 5, 0, 0, 2, 4],
-  /*  9 (0x906, N=6) */ [1, 2, 3, 3, 4, 5, 5, 0, 1, 1, 3, 5],
+  /*  8 (0x806, N=6) */ [0, 1, 2, 2, 3, 4, 0, 4, 5, 0, 2, 4],
+  /*  9 (0x906, N=6) */ [1, 2, 3, 3, 4, 5, 1, 5, 0, 1, 3, 5],
   /* 10 (0xa06, N=6) */ [0, 1, 2, 0, 2, 3, 0, 3, 5, 3, 4, 5],
   /* 11 (0xb06, N=6) */ [0, 1, 2, 0, 2, 5, 2, 3, 5, 3, 4, 5],
-  /* 12 (0xc06, N=6) */ [0, 1, 4, 1, 2, 3, 1, 3, 4, 4, 5, 0],
-  /* 13 (0xd06, N=6) */ [0, 1, 3, 1, 2, 3, 0, 3, 4, 4, 5, 0],
-  /* 14 (0xe06, N=6) */ [5, 0, 1, 1, 2, 5, 2, 4, 5, 2, 3, 4],
-  /* 15 (0xf06, N=6) */ [5, 0, 1, 1, 4, 5, 1, 2, 4, 2, 3, 4],
+  /* 12 (0xc06, N=6) */ [1, 2, 3, 1, 3, 4, 1, 4, 0, 4, 5, 0],
+  /* 13 (0xd06, N=6) */ [1, 2, 3, 1, 3, 0, 3, 4, 0, 4, 5, 0],
+  /* 14 (0xe06, N=6) */ [2, 3, 4, 2, 4, 5, 2, 5, 1, 5, 0, 1],
+  /* 15 (0xf06, N=6) */ [2, 3, 4, 2, 4, 1, 4, 5, 1, 5, 0, 1],
 ];
 
 /**
@@ -515,8 +515,8 @@ export function computeOptimalBoundingPolygon(
     const vx = new Float32Array(totalCurves);
     const vy = new Float32Array(totalCurves);
     for (let i = 0; i < totalCurves; i++) {
-      vx[i] = segs[i].x1;
-      vy[i] = segs[i].y1;
+      vx[i] = segs[i].x3;
+      vy[i] = segs[i].y3;
     }
     let area2 = 0;
     for (let i = 0; i < totalCurves; i++) {
@@ -607,23 +607,26 @@ export function computeOptimalBoundingPolygon(
     return { polygon: new Float32Array(0), triangulation: 1 };
   }
 
-  // Normalize support lines into unit-span coordinates centered at AABB center so Terathon's
-  // prune threshold (1e-6), diagonal penalty (0.025), and sliver ratios (1/16, 1/8, 3/8) are
-  // exact and scale-invariant from tiny 1-em glyphs to huge 2000px SVG paths!
-  const cx = (aabbMinX + aabbMaxX) * 0.5;
-  const cy = (aabbMinY + aabbMaxY) * 0.5;
-  const scale = aabbW > aabbH ? aabbW : aabbH;
+  // For em-space font glyphs (`max(aabbW, aabbH) <= 4`), evaluate in exact raw coordinates
+  // matching `slugfont.exe` (`sub_140051f30`) bit-for-bit! For large pixel-space SVG paths
+  // (`span > 4`, e.g. 0..2000px), normalize into unit-span coordinates so Terathon's `1e-6`,
+  // `0.025`, and `k_N` thresholds stay well-conditioned.
+  const rawSpan = aabbW > aabbH ? aabbW : aabbH;
+  const needsNorm = rawSpan > 4.0;
+  const cx = needsNorm ? (aabbMinX + aabbMaxX) * 0.5 : 0;
+  const cy = needsNorm ? (aabbMinY + aabbMaxY) * 0.5 : 0;
+  const scale = needsNorm ? rawSpan : 1.0;
   const invScale = 1 / scale;
   const normDist = new Float32Array(128);
   for (let i = 0; i < 128; i++) {
-    normDist[i] = (dist[i] + UNIT_DIR_128_X[i] * cx + UNIT_DIR_128_Y[i] * cy) * invScale;
+    normDist[i] = needsNorm
+      ? (dist[i] + UNIT_DIR_128_X[i] * cx + UNIT_DIR_128_Y[i] * cy) * invScale
+      : dist[i];
   }
 
-  const normW = aabbW * invScale;
-  const normH = aabbH * invScale;
   const edgeWeight = 0.025 * Math.max(0, polyEdgeFactor); // 0x1400c1ae8
-  // Initialize bestCost to normalized AABB cost so we never choose a worse polygon than the AABB!
-  let bestCost = normW * normH + edgeWeight * Math.hypot(normW, normH);
+  // Initialize bestCost to +Infinity matching slugfont.exe (`0x1402f1d0c`)
+  let bestCost = Infinity;
   let bestN = 0;
   let bestTri = 1;
   const bestVx = new Float32Array(6);
@@ -1324,7 +1327,7 @@ export function offsetContours(
 
       outCurves.push(
         isLine
-          ? { x1: prevEndX, y1: prevEndY, x2: q3x, y2: q3y, x3: q3x, y3: q3y, isLine: true }
+          ? { x1: prevEndX, y1: prevEndY, x2: q1x, y2: q1y, x3: q3x, y3: q3y, isLine: true }
           : { x1: prevEndX, y1: prevEndY, x2: q2x, y2: q2y, x3: q3x, y3: q3y }
       );
 
@@ -1345,13 +1348,13 @@ export function offsetContours(
           ? ((q1NextX - q3x) * N1x + (q1NextY - q3y) * N1y) / jCross
           : 0;
         if (t <= 0) {
-          // Concave inner corner: straight connector
-          outCurves.push({ x1: q3x, y1: q3y, x2: q1NextX, y2: q1NextY, x3: q1NextX, y3: q1NextY, isLine: true });
+          // Concave inner corner: straight connector (`Q2 = Q1`, matching slugfont.exe 0x1400069e0)
+          outCurves.push({ x1: q3x, y1: q3y, x2: q3x, y2: q3y, x3: q1NextX, y3: q1NextY, isLine: true });
         } else if (t * t < miterThreshSq) {
           // Miter within limit
           const mx = q1NextX - t * T2x;
           const my = q1NextY - t * T2y;
-          outCurves.push({ x1: q3x, y1: q3y, x2: mx, y2: my, x3: mx, y3: my, isLine: true });
+          outCurves.push({ x1: q3x, y1: q3y, x2: q3x, y2: q3y, x3: mx, y3: my, isLine: true });
           outCurves.push({ x1: mx, y1: my, x2: q1NextX, y2: q1NextY, x3: q1NextX, y3: q1NextY, isLine: true });
         } else {
           // Miter limit exceeded -> bevel or round fillet
@@ -1361,8 +1364,8 @@ export function offsetContours(
           const b1x = q3x + s * T1x, b1y = q3y + s * T1y;
           const b2x = q1NextX - s * T2x, b2y = q1NextY - s * T2y;
           if (join === 'bevel') {
-            outCurves.push({ x1: q3x, y1: q3y, x2: b1x, y2: b1y, x3: b1x, y3: b1y, isLine: true });
-            outCurves.push({ x1: b1x, y1: b1y, x2: b2x, y2: b2y, x3: b2x, y3: b2y, isLine: true });
+            outCurves.push({ x1: q3x, y1: q3y, x2: q3x, y2: q3y, x3: b1x, y3: b1y, isLine: true });
+            outCurves.push({ x1: b1x, y1: b1y, x2: b1x, y2: b1y, x3: b2x, y3: b2y, isLine: true });
             outCurves.push({ x1: b2x, y1: b2y, x2: q1NextX, y2: q1NextY, x3: q1NextX, y3: q1NextY, isLine: true });
           } else {
             const hx = 0.5 * (b1x + b2x), hy = 0.5 * (b1y + b2y);
@@ -1374,7 +1377,7 @@ export function offsetContours(
             } else {
               const a1x = q3x + r * T1x, a1y = q3y + r * T1y;
               const a2x = q1NextX - r * T2x, a2y = q1NextY - r * T2y;
-              outCurves.push({ x1: q3x, y1: q3y, x2: a1x, y2: a1y, x3: a1x, y3: a1y, isLine: true });
+              outCurves.push({ x1: q3x, y1: q3y, x2: q3x, y2: q3y, x3: a1x, y3: a1y, isLine: true });
               outCurves.push({ x1: a1x, y1: a1y, x2: b1x, y2: b1y, x3: hx, y3: hy });
               outCurves.push({ x1: hx, y1: hy, x2: b2x, y2: b2y, x3: a2x, y3: a2y });
               outCurves.push({ x1: a2x, y1: a2y, x2: q1NextX, y2: q1NextY, x3: q1NextX, y3: q1NextY, isLine: true });

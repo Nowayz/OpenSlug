@@ -355,11 +355,13 @@ export class OpenSlugRenderer {
         color: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
         alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
       };
-    } else if (coverageBits === ShaderFlags.Premultiplied) {
-      coverageMode = 1;
+    } else if (coverageBits === ShaderFlags.Premultiplied || coverageBits === ShaderFlags.Multicolor) {
+      // Exact SlugVulkan.exe 0x14000B850 parity: both SLUG_COVERAGE (0x80) and SLUG_MULTICOLOR (0x40)
+      // output premultiplied RGB and blend with (ONE, ONE_MINUS_SRC_ALPHA)!
+      coverageMode = coverageBits === ShaderFlags.Premultiplied ? 1 : 0;
       blend = {
         color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
       };
     } else {
       coverageMode = 0;

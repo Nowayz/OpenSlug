@@ -39,11 +39,15 @@ export interface RichTextStyleState {
   strikethrough: boolean;
   features: number;
   styleSet: number;
+  mathSet: number;
   align: TextAlignment;
   indent: number;
+  leftMargin: number;
+  rightMargin: number;
   paragraphSpacing: number;
   laymul: boolean;
   gridMode: boolean;
+  vertical: boolean;
   shadowOffsetX: number;
   shadowOffsetY: number;
   shadowColor: ColorRGBA;
@@ -91,11 +95,15 @@ export function createDefaultStyleState(
     strikethrough: false,
     features: TextFeatureFlags.Default,
     styleSet: 0,
+    mathSet: 0,
     align: 'left',
     indent: 0,
+    leftMargin: 0,
+    rightMargin: 0,
     paragraphSpacing: 1,
     laymul: false,
     gridMode: false,
+    vertical: false,
     shadowOffsetX: 0,
     shadowOffsetY: 0,
     shadowColor: { ...baseShadowColor },
@@ -246,6 +254,25 @@ function applyMarkupCommands(body: string, state: RichTextStyleState, baseState:
       case 'grid':
         state.gridMode = parseBool(args[0], true);
         break;
+      case 'vert': {
+        const en = parseBool(args[0], true);
+        state.vertical = en;
+        setFeatureBit(state, TextFeatureFlags.VerticalForms, en);
+        break;
+      }
+      case 'margin': {
+        const lm = parseFloat(args[0] ?? '0');
+        const rm = parseFloat(args[1] ?? args[0] ?? '0');
+        if (!Number.isNaN(lm)) state.leftMargin = Math.max(0, lm);
+        if (!Number.isNaN(rm)) state.rightMargin = Math.max(0, rm);
+        break;
+      }
+      case 'decomp':
+        setFeatureBit(state, TextFeatureFlags.Decomposition, parseBool(args[0], true));
+        break;
+      case 'lay':
+        setFeatureBit(state, TextFeatureFlags.ColorLayers, parseBool(args[0], true));
+        break;
       case 'stretch': {
         const v = parseFloat(args[0] ?? '');
         if (!Number.isNaN(v) && v > 0) state.stretch = v;
@@ -287,12 +314,27 @@ function applyMarkupCommands(body: string, state: RichTextStyleState, baseState:
       case 'kern':
         setFeatureBit(state, TextFeatureFlags.Kerning, parseBool(args[0], true));
         break;
-      case 'seq':
+      case 'seq': {
+        const en = parseBool(args[0], true);
+        setFeatureBit(state, TextFeatureFlags.Ligatures, en);
+        setFeatureBit(state, TextFeatureFlags.RequiredLigatures, en);
+        setFeatureBit(state, TextFeatureFlags.Composition, en);
+        break;
+      }
+      case 'comp':
+        setFeatureBit(state, TextFeatureFlags.Composition, parseBool(args[0], true));
+        break;
       case 'slig':
-      case 'rlig':
-      case 'dlig':
-      case 'hlig':
         setFeatureBit(state, TextFeatureFlags.Ligatures, parseBool(args[0], true));
+        break;
+      case 'rlig':
+        setFeatureBit(state, TextFeatureFlags.RequiredLigatures, parseBool(args[0], true));
+        break;
+      case 'dlig':
+        setFeatureBit(state, TextFeatureFlags.DiscretionaryLigatures, parseBool(args[0], true));
+        break;
+      case 'hlig':
+        setFeatureBit(state, TextFeatureFlags.HistoricalLigatures, parseBool(args[0], true));
         break;
       case 'mark':
         setFeatureBit(state, TextFeatureFlags.CombiningMarks, parseBool(args[0], true));
@@ -363,7 +405,18 @@ function applyMarkupCommands(body: string, state: RichTextStyleState, baseState:
         break;
       case 'style': {
         const s = parseInt(args[0] ?? '0', 10);
-        if (!Number.isNaN(s)) state.styleSet = Math.max(0, s);
+        if (!Number.isNaN(s)) {
+          state.styleSet = Math.max(0, Math.min(20, s));
+          if (state.styleSet > 0) state.mathSet = 0;
+        }
+        break;
+      }
+      case 'math': {
+        const m = parseInt(args[0] ?? '0', 10);
+        if (!Number.isNaN(m)) {
+          state.mathSet = Math.max(0, Math.min(13, m));
+          if (state.mathSet > 0) state.styleSet = 0;
+        }
         break;
       }
       case 'left':

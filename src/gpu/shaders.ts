@@ -232,14 +232,13 @@ fn calc_coverage(xcov: f32, ycov: f32, xwgt: f32, ywgt: f32, flags: i32) -> f32 
 }
 
 fn apply_layer_color(layerData: vec2<u32>, coverage: f32, finalColor: vec4<f32>) -> vec4<f32> {
-  var layerColor = vec3<f32>(
+  // Exact spirv/slug.frag parity: slugicon.exe stores SLUG_MULTICOLOR band-texture bytes
+  // already converted to linear RGB (LUT 0x1400be8c0), and outputs premultiplied finalColor.
+  let layerColor = vec3<f32>(
     f32(layerData.x & 0xFFu),
     f32(layerData.x >> 8u),
     f32(layerData.y & 0xFFu)
   ) * (1.0 / 255.0);
-  if (LINEAR_VERTEX_COLOR) {
-    layerColor = srgb_to_linear(layerColor);
-  }
   return vec4<f32>(mix(finalColor.rgb, layerColor, coverage), saturate(finalColor.a + coverage));
 }
 
@@ -394,42 +393,98 @@ fn eval_linear_bands(
   var ycov: f32 = 0.0;
   var ywgt: f32 = 0.0;
 
-  let bandIndex = clamp(vec2<i32>(pixelPos * bandTransform.xy + bandTransform.zw), vec2<i32>(0), bandMax);
+  if (ENABLE_SUPER) {
+    let sampleCount = clamp(vec2<i32>(emsPerPixel * 16.0 + 1.0), vec2<i32>(1), vec2<i32>(4));
+    var rc = vec2<f32>(
+      pixelPos.x,
+      pixelPos.y - emsPerPixel.y * (f32(sampleCount.y - 1) / f32(sampleCount.y * 2))
+    );
+    let stepY = emsPerPixel.y / f32(sampleCount.y);
 
-  let hbandData = textureLoad(bandTexture, vec2<i32>(glyphLoc.x + bandIndex.y, glyphLoc.y), 0).xy;
-  let hbandLoc = calc_band_loc(glyphLoc, hbandData.y);
-  let hCount = i32(hbandData.x);
+    for (var s: i32 = 0; s < sampleCount.y; s++) {
+      let by = clamp(i32(rc.y * bandTransform.y + bandTransform.w), 0, bandMax.y);
+      let hbandData = textureLoad(bandTexture, vec2<i32>(glyphLoc.x + by, glyphLoc.y), 0).xy;
+      let hbandLoc = calc_band_loc(glyphLoc, hbandData.y);
+      let hCount = i32(hbandData.x);
 
-  for (var ci: i32 = 0; ci < hCount; ci++) {
-    let curveLoc = vec2<i32>(textureLoad(bandTexture, vec2<i32>(hbandLoc.x + ci, hbandLoc.y), 0).xy);
-    let p12 = textureLoad(curveTexture, curveLoc, 0) - vec4<f32>(pixelPos, pixelPos);
-    if (max(p12.x, p12.z) * pixelsPerEm.x < -0.5) { break; }
-    if ((bitcast<i32>(p12.y) ^ bitcast<i32>(p12.w)) < 0) {
-      let r = (p12.x - p12.y * (p12.z - p12.x) / (p12.w - p12.y)) * pixelsPerEm.x;
-      let s = saturate(r + 0.5);
-      xcov += select(s, -s, p12.y < 0.0);
-      xwgt = max(xwgt, saturate(1.0 - abs(r) * 2.0));
+      for (var ci: i32 = 0; ci < hCount; ci++) {
+        let curveLoc = vec2<i32>(textureLoad(bandTexture, vec2<i32>(hbandLoc.x + ci, hbandLoc.y), 0).xy);
+        let p12 = textureLoad(curveTexture, curveLoc, 0) - vec4<f32>(rc, rc);
+        if (max(p12.x, p12.z) * pixelsPerEm.x < -0.5) { break; }
+        if ((bitcast<i32>(p12.y) ^ bitcast<i32>(p12.w)) < 0) {
+          let r = (p12.x - p12.y * (p12.z - p12.x) / (p12.w - p12.y)) * pixelsPerEm.x;
+          let sVal = saturate(r + 0.5);
+          xcov += select(sVal, -sVal, p12.y < 0.0);
+          xwgt = max(xwgt, saturate(1.0 - abs(r) * 2.0));
+        }
+      }
+      rc.y += stepY;
+    }
+
+    rc = vec2<f32>(
+      pixelPos.x - emsPerPixel.x * (f32(sampleCount.x - 1) / f32(sampleCount.x * 2)),
+      pixelPos.y
+    );
+    let stepX = emsPerPixel.x / f32(sampleCount.x);
+
+    for (var s: i32 = 0; s < sampleCount.x; s++) {
+      let bx = clamp(i32(rc.x * bandTransform.x + bandTransform.z), 0, bandMax.x);
+      let vbandData = textureLoad(bandTexture, vec2<i32>(glyphLoc.x + bandMax.y + 1 + bx, glyphLoc.y), 0).xy;
+      let vbandLoc = calc_band_loc(glyphLoc, vbandData.y);
+      let vCount = i32(vbandData.x);
+
+      for (var ci: i32 = 0; ci < vCount; ci++) {
+        let curveLoc = vec2<i32>(textureLoad(bandTexture, vec2<i32>(vbandLoc.x + ci, vbandLoc.y), 0).xy);
+        let p12 = textureLoad(curveTexture, curveLoc, 0) - vec4<f32>(rc, rc);
+        if (max(p12.y, p12.w) * pixelsPerEm.y < -0.5) { break; }
+        if ((bitcast<i32>(p12.x) ^ bitcast<i32>(p12.z)) < 0) {
+          let r = (p12.y - p12.x * (p12.w - p12.y) / (p12.z - p12.x)) * pixelsPerEm.y;
+          let sVal = saturate(r + 0.5);
+          ycov += select(sVal, -sVal, p12.z < 0.0);
+          ywgt = max(ywgt, saturate(1.0 - abs(r) * 2.0));
+        }
+      }
+      rc.x += stepX;
+    }
+
+    xcov /= f32(sampleCount.y);
+    ycov /= f32(sampleCount.x);
+  } else {
+    let bandIndex = clamp(vec2<i32>(pixelPos * bandTransform.xy + bandTransform.zw), vec2<i32>(0), bandMax);
+
+    let hbandData = textureLoad(bandTexture, vec2<i32>(glyphLoc.x + bandIndex.y, glyphLoc.y), 0).xy;
+    let hbandLoc = calc_band_loc(glyphLoc, hbandData.y);
+    let hCount = i32(hbandData.x);
+
+    for (var ci: i32 = 0; ci < hCount; ci++) {
+      let curveLoc = vec2<i32>(textureLoad(bandTexture, vec2<i32>(hbandLoc.x + ci, hbandLoc.y), 0).xy);
+      let p12 = textureLoad(curveTexture, curveLoc, 0) - vec4<f32>(pixelPos, pixelPos);
+      if (max(p12.x, p12.z) * pixelsPerEm.x < -0.5) { break; }
+      if ((bitcast<i32>(p12.y) ^ bitcast<i32>(p12.w)) < 0) {
+        let r = (p12.x - p12.y * (p12.z - p12.x) / (p12.w - p12.y)) * pixelsPerEm.x;
+        let s = saturate(r + 0.5);
+        xcov += select(s, -s, p12.y < 0.0);
+        xwgt = max(xwgt, saturate(1.0 - abs(r) * 2.0));
+      }
+    }
+
+    let vbandData = textureLoad(bandTexture, vec2<i32>(glyphLoc.x + bandMax.y + 1 + bandIndex.x, glyphLoc.y), 0).xy;
+    let vbandLoc = calc_band_loc(glyphLoc, vbandData.y);
+    let vCount = i32(vbandData.x);
+
+    for (var ci: i32 = 0; ci < vCount; ci++) {
+      let curveLoc = vec2<i32>(textureLoad(bandTexture, vec2<i32>(vbandLoc.x + ci, vbandLoc.y), 0).xy);
+      let p12 = textureLoad(curveTexture, curveLoc, 0) - vec4<f32>(pixelPos, pixelPos);
+      if (max(p12.y, p12.w) * pixelsPerEm.y < -0.5) { break; }
+      if ((bitcast<i32>(p12.x) ^ bitcast<i32>(p12.z)) < 0) {
+        let r = (p12.y - p12.x * (p12.w - p12.y) / (p12.z - p12.x)) * pixelsPerEm.y;
+        let s = saturate(r + 0.5);
+        ycov += select(s, -s, p12.z < 0.0);
+        ywgt = max(ywgt, saturate(1.0 - abs(r) * 2.0));
+      }
     }
   }
 
-  let vbandData = textureLoad(bandTexture, vec2<i32>(glyphLoc.x + bandMax.y + 1 + bandIndex.x, glyphLoc.y), 0).xy;
-  let vbandLoc = calc_band_loc(glyphLoc, vbandData.y);
-  let vCount = i32(vbandData.x);
-
-  for (var ci: i32 = 0; ci < vCount; ci++) {
-    let curveLoc = vec2<i32>(textureLoad(bandTexture, vec2<i32>(vbandLoc.x + ci, vbandLoc.y), 0).xy);
-    let p12 = textureLoad(curveTexture, curveLoc, 0) - vec4<f32>(pixelPos, pixelPos);
-    if (max(p12.y, p12.w) * pixelsPerEm.y < -0.5) { break; }
-    if ((bitcast<i32>(p12.x) ^ bitcast<i32>(p12.z)) < 0) {
-      let r = (p12.y - p12.x * (p12.w - p12.y) / (p12.z - p12.x)) * pixelsPerEm.y;
-      let s = saturate(r + 0.5);
-      ycov += select(s, -s, p12.z < 0.0);
-      ywgt = max(ywgt, saturate(1.0 - abs(r) * 2.0));
-    }
-  }
-
-  // Silence unused warning when ENABLE_SUPER is false in linear branch
-  let _unused = emsPerPixel;
   return calc_coverage(xcov, ycov, xwgt, ywgt, flags);
 }
 
