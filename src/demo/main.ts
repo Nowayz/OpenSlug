@@ -289,15 +289,20 @@ async function main(): Promise<void> {
   // Pointer & Wheel Camera Interaction
   let dragging = false;
   let dragMode: 'pan' | 'orbit' = 'pan';
+  let dragMoved = false;
+  let downX = 0;
+  let downY = 0;
   let lastX = 0;
   let lastY = 0;
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.button !== 2) return;
     dragging = true;
+    dragMoved = false;
     dragMode = e.button === 2 || e.shiftKey ? 'orbit' : 'pan';
-    lastX = e.clientX;
-    lastY = e.clientY;
+    downX = lastX = e.clientX;
+    downY = lastY = e.clientY;
     canvas.setPointerCapture(e.pointerId);
   });
 
@@ -305,25 +310,37 @@ async function main(): Promise<void> {
     if (!dragging || !currentPage) return;
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
+    if (dx === 0 && dy === 0) return;
     lastX = e.clientX;
     lastY = e.clientY;
 
     if (dragMode === 'orbit') {
+      if (currentPage.isPixelAligned) return;
+      if (!dragMoved) {
+        const totalDx = e.clientX - downX;
+        const totalDy = e.clientY - downY;
+        if (totalDx * totalDx + totalDy * totalDy < 4) return;
+        dragMoved = true;
+      }
       cam.is3D = true;
       cam.yaw += dx * 0.005;
       cam.pitch = Math.max(-1.38, Math.min(1.38, cam.pitch + dy * 0.005));
       syncToggleButtons();
     } else if (!currentPage.isPixelAligned) {
+      dragMoved = true;
       const worldPerPx = getBaseWorldPerCssPixel(currentPage) / cam.zoom;
       cam.panX += dx * worldPerPx;
       cam.panY -= dy * worldPerPx;
     }
   });
 
-  canvas.addEventListener('pointerup', (e) => {
+  const endDrag = (e: PointerEvent) => {
     dragging = false;
+    dragMoved = false;
     if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-  });
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
 
   canvas.addEventListener(
     'wheel',
@@ -400,21 +417,23 @@ async function main(): Promise<void> {
     }
 
     const wpp = getBaseWorldPerCssPixel(page);
+    const halfW = (cssW * 0.5 * wpp) / cam.zoom;
+    const halfH = (cssH * 0.5 * wpp) / cam.zoom;
     if (!cam.is3D) {
-      const halfW = (cssW * 0.5 * wpp) / cam.zoom;
-      const halfH = (cssH * 0.5 * wpp) / cam.zoom;
       const proj = mat4Ortho(-halfW, halfW, -halfH, halfH, -1000, 1000);
       const view = mat4Translation(cam.panX, cam.panY, 0);
       return mat4Multiply(proj, view);
     }
 
-    // 3D perspective camera orbiting the vector canvas so SlugDilate works across oblique grazing angles!
+    // 3D perspective camera orbiting the vector canvas so SlugDilate works across oblique grazing angles.
+    // Match exact z=0 vertical/horizontal half-extents (`halfH`, `halfW`) to 2D ortho so entering 3D never jumps zoom!
     const aspect = physW / Math.max(1, physH);
     const fov = (45 * Math.PI) / 180;
-    const baseDist = (page.sceneHeight * 0.62) / Math.tan(fov * 0.5);
-    const dist = baseDist / cam.zoom;
+    const dist = halfH / Math.tan(fov * 0.5);
 
-    const proj = mat4Perspective(fov, aspect, Math.max(0.5, dist * 0.01), dist * 20);
+    const near = Math.max(1e-3, dist * 0.01);
+    const far = Math.max(dist * 20, Math.max(page.sceneWidth, page.sceneHeight) * 4 + dist * 2);
+    const proj = mat4Perspective(fov, aspect, near, far);
     const view = mat4LookAt(0, 0, dist, 0, 0, 0, 0, 1, 0);
     const rot = mat4Multiply(mat4RotationX(cam.pitch), mat4RotationY(cam.yaw));
     const pan = mat4Translation(cam.panX, cam.panY, 0);
