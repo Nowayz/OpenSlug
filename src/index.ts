@@ -14,10 +14,50 @@
 export * from './core/types';
 export * from './core/math';
 export { decompressSlugBlock } from './core/decompress';
-export { SlugTextureAtlasBuilder, type CompileShapeOptions } from './core/bandBuilder';
+export { compressSlugBlock } from './core/compress';
+export {
+  SlugTextureAtlasBuilder,
+  type CompileShapeOptions,
+  type MulticolorLayerInput,
+} from './core/bandBuilder';
 
-// Binary formats & runtime compilers
+// Binary formats, ahead-of-time .slug compilers & runtime compilers
 export { parseSlugFont, parseSlugAlbum, parseSlugFile } from './formats/slugParser';
+export {
+  encodeSlugFont,
+  encodeSlugAlbum,
+  type EncodeSlugOptions,
+  type FontGlyphEncodeRecord,
+  type SlugFontEncodeInput,
+} from './formats/slugWriter';
+export {
+  compileFontToSlug,
+  type CompileSlugFontOptions,
+  type CompileSlugFontResult,
+  type FontCompileStats,
+} from './formats/fontCompiler';
+export {
+  compileSvgToSlug,
+  type CompileSlugIconOptions,
+  type CompileSlugIconResult,
+  type IconCompileStats,
+} from './formats/iconCompiler';
+export { parseCffTable, type ParsedCffTable } from './formats/cffParser';
+export {
+  extractOpenTypeTables,
+  type ExtractedOpenTypeTables,
+  type OpenTypeExtractOptions,
+} from './formats/opentypeTables';
+export {
+  parseSvgDocument,
+  resolveSvgGradientToNorm,
+  type ParsedSvgDocument,
+  type SvgDrawnGeometry,
+  type SvgFillStyle,
+  type SvgStrokeStyle,
+  type SvgGradientDef,
+  type SvgGradientStop,
+} from './formats/svgDocument';
 export { compileTTFFont, type CompileTTFOptions } from './formats/ttfCompiler';
 export { compileDirectStrokeMesh } from './formats/directStroke';
 export {

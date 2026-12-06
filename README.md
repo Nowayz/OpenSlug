@@ -20,8 +20,10 @@ Rather than a literal 1:1 Vulkan/D3D12 translation, OpenSlug adapts Slug specifi
 ## Full Library Capabilities
 
 - **`.slug` v7.6 Binary Loader (`parseSlugFont`, `parseSlugAlbum`, `parseSlugFile`):** Built-in Terathon LZ77 decompressor (`COMP`), full Unicode charmaps, kerning, COLR/CPAL color emoji layers, ZWJ & skin-tone sequence tables, OpenType stylistic/figure/case alternates, base/mark diacritic anchors, linear/radial gradients, even-odd fill, and direct `SLUG_STROKE` meshes.
-- **Runtime TrueType (`.ttf`) Compiler (`compileTTFFont`):** Zero-dependency browser-side SFNT parser (`glyf`, `loca`, `cmap` 4/12, `hmtx`, `OS/2`, `post`, `name`, `kern`) compiling fonts directly to Slug curve & band textures on the fly.
-- **Runtime SVG Path & Stroke Builder (`OpenSlugVectorBuilder`):** Full SVG path parser (`M/L/H/V/C/S/Q/T/A/Z`), adaptive cubic→quadratic subdivision, geometric stroke tessellator (`flat`/`square`/`round`/`triangle` caps, `miter`/`bevel`/`round` joins, arbitrary dashing), linear & radial gradients, and nonzero/even-odd fills.
+- **Ahead-of-Time `.slug` v7.6 Compilers & CLIs (`openslug-font`, `openslug-icon`):** Zero-dependency clean-room compilers producing binary-compatible `.slug` v7.6 font (`'fnt\0'`) and album/icon (`'alb\0'`) files verified directly against Terathon's `SlugVulkan.exe` runtime:
+  - **`openslug-font` (`compileFontToSlug`):** Compiles TrueType (`.ttf`), OpenType CFF (`.otf` Type 2 CharStrings with exact inflection/curvature cubic→quadratic conversion), and TrueType Collections (`.ttc`) with full `GPOS` (`kern`/`vkrn`/`mark`/`mkmk`), `GSUB` (alternates, `ccmp` decompositions, ligatures, contextual lookahead/backtrack rules), `GDEF`/synthesized ligature carets, `COLR` v0 + `CPAL` v0/v1, live-glyph compaction, 3–6-gon hulls, `-outline`, `-contours`, and `'COMP'` LZ77 compression.
+  - **`openslug-icon` (`compileSvgToSlug`):** Compiles single or multi-SVG documents in both Icon mode (`SLUG_MULTICOLOR` consecutive color merging with linear-RGB band headers) and Album/Picture mode (`-pict`, `[0, 1]` normalization, `SLUG_LINEAR`, `SLUG_EVENODD`, linear & radial gradients, direct-stroke ribbon meshes with Gauss-Legendre dashing, and `'HLF4'`/`'FLT4'` `-float`).
+- **Runtime TrueType/OpenType & SVG Builders (`compileTTFFont`, `OpenSlugVectorBuilder`):** Browser-side compilers for dynamic vector paths, strokes, gradients, and on-the-fly font uploads.
 - **Rich-Text & BiDi Layout Engine (`layoutText`):** Full Slug `{#...}` markup tags, multi-font fallback chains, word wrap, alignment/justification, Arabic contextual cursive joining, BiDi visual reordering, cap-height pixel alignment, drop shadows, geometric outlines, and per-glyph transform callbacks.
 
 ## Quick Start
@@ -68,15 +70,31 @@ function frame() {
 requestAnimationFrame(frame);
 ```
 
+## Ahead-of-Time CLI Compilers (`openslug-font` & `openslug-icon`)
+
+Build the standalone zero-dependency Node CLIs once with `npm run build:cli`:
+
+```bash
+# Compile a TrueType (.ttf) or OpenType CFF (.otf) font to a .slug v7.6 font binary
+node dist-cli/openslug-font.mjs path/to/Font.otf -o font.slug -poly-vertex-count 6 -outline 0.04 -round -contours
+
+# Compile an SVG icon (SLUG_MULTICOLOR icon mode)
+node dist-cli/openslug-icon.mjs icon.svg -o icon.slug
+
+# Compile one or more SVGs into a multi-picture vector album (-pict, optional -float for rgba32float)
+node dist-cli/openslug-icon.mjs diagram1.svg diagram2.svg -pict -float -o album.slug
+```
+
 ## Scripts
 
 ```bash
 npm install
 npm run dev        # Launch interactive 13-page WebGPU SlugDemo showcase
-npm run test       # Run automated Vitest test suite (validates all 28 .slug assets + compilers)
+npm run test       # Run automated Vitest test suite (parsers, layout, shaders, CLIs)
 npm run typecheck  # Strict TypeScript type checking
 npm run build      # Build showcase + verify types
-npm run build:lib  # Compile standalone library dist/ + .d.ts declarations
+npm run build:lib  # Compile standalone browser library dist/ + .d.ts declarations
+npm run build:cli  # Bundle standalone dist-cli/openslug-font.mjs & openslug-icon.mjs CLIs
 ```
 
 ## Credits & License

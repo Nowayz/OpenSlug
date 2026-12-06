@@ -7,7 +7,8 @@
  */
 
 import {
-  compileTTFFont,
+  compileFontToSlug,
+  compileSvgToSlug,
   mat4Identity,
   mat4LookAt,
   mat4Multiply,
@@ -19,6 +20,7 @@ import {
   OpenSlugRenderer,
   parseSlugFile,
   ShaderFlags,
+  type SlugAlbumData,
   type SlugFontData,
   type StrokeCap,
 } from '../index';
@@ -120,6 +122,7 @@ async function main(): Promise<void> {
   let pageIndex = 0;
   let currentPage: BuiltPage | null = null;
   let customUploadedFont: SlugFontData | null = null;
+  let customUploadedAlbum: SlugAlbumData | null = null;
   let loadingToken = 0;
 
   // Match SlugVulkan.exe (0x14010AC84 = 2): SLUG_WEIGHT is ON by default for crisp text, toggled by 'W'
@@ -185,6 +188,7 @@ async function main(): Promise<void> {
         sandboxSvg: sandboxSvg.value,
         sandboxCap: sandboxCap.value as StrokeCap,
         customFont: customUploadedFont,
+        customAlbum: customUploadedAlbum,
         viewportW: w,
         viewportH: h,
         dpiScale: dpr,
@@ -244,19 +248,31 @@ async function main(): Promise<void> {
   fileUpload.addEventListener('change', async () => {
     const file = fileUpload.files?.[0];
     if (!file) return;
-    const buf = await file.arrayBuffer();
+    const lower = file.name.toLowerCase();
     try {
-      if (file.name.toLowerCase().endsWith('.slug')) {
-        const parsed = parseSlugFile(buf);
+      const t0 = performance.now();
+      if (lower.endsWith('.slug')) {
+        const parsed = parseSlugFile(await file.arrayBuffer());
+        const dt = (performance.now() - t0).toFixed(1);
         if (parsed.kind === 'font') {
           customUploadedFont = parsed;
-          statsBar.textContent = `Loaded .slug font: ${parsed.metrics.familyName} (${parsed.glyphs.length} glyphs)`;
+          statsBar.textContent = `Loaded .slug font: ${parsed.metrics.familyName} (${parsed.glyphs.length} glyphs, ${dt} ms)`;
+        } else {
+          customUploadedAlbum = parsed;
+          const modeLabel = parsed.pictures.length > 0 ? `${parsed.pictures.length} pic(s)` : `${parsed.shapes.length} icon shape(s)`;
+          statsBar.textContent = `Loaded .slug album: ${file.name} (${modeLabel}, ${dt} ms)`;
         }
-      } else {
-        const t0 = performance.now();
-        customUploadedFont = compileTTFFont(buf);
+      } else if (lower.endsWith('.svg')) {
+        const svgText = await file.text();
+        const compiled = compileSvgToSlug(svgText, { pictureMode: true });
         const dt = (performance.now() - t0).toFixed(1);
-        statsBar.textContent = `Compiled TTF "${customUploadedFont.metrics.familyName}" (${customUploadedFont.glyphs.length} glyphs) in ${dt} ms!`;
+        customUploadedAlbum = compiled.album;
+        statsBar.textContent = `Compiled SVG "${file.name}" -> .slug (${compiled.stats.outputBytes} B in ${dt} ms)`;
+      } else {
+        const compiled = compileFontToSlug(new Uint8Array(await file.arrayBuffer()));
+        const dt = (performance.now() - t0).toFixed(1);
+        customUploadedFont = compiled.font;
+        statsBar.textContent = `Compiled ${compiled.stats.outlineFormat} "${compiled.stats.familyName}" (${compiled.stats.glyphCount} glyphs, ${dt} ms)`;
       }
       if (DEMO_PAGES[pageIndex].id !== 'sandbox') {
         await loadPage(DEMO_PAGES.length - 1);
@@ -264,7 +280,7 @@ async function main(): Promise<void> {
         await loadPage(pageIndex, true);
       }
     } catch (err) {
-      statsBar.textContent = `Font load error: ${err instanceof Error ? err.message : String(err)}`;
+      statsBar.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
     }
   });
 

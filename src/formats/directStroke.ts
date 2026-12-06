@@ -536,7 +536,7 @@ export function compileDirectStrokeMesh(
 
       const dR = sub(seg.pRightStart, seg.pRightEnd);
       const sR = crx(seg.tStart, dR) * invCross;
-      cRight = sub(seg.pRightEnd, scl(seg.tEnd, sR));
+      cRight = add(seg.pRightEnd, scl(seg.tEnd, sR));
     }
 
     // 3. Pack 4 curves (5 contiguous texels) into curveTexture

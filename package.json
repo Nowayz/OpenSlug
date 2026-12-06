@@ -12,10 +12,15 @@
       "import": "./dist/index.js"
     }
   },
+  "bin": {
+    "openslug-font": "./dist-cli/openslug-font.mjs",
+    "openslug-icon": "./dist-cli/openslug-icon.mjs"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:lib": "tsc --project tsconfig.lib.json",
+    "build:cli": "node scripts/build-cli.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

@@ -4,6 +4,7 @@ node_modules/
 # Build outputs
 dist/
 dist-lib/
+dist-cli/
 .vite/
 
 # Logs & OS junk

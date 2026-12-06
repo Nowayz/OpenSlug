@@ -120,6 +120,7 @@ export interface DemoPageDescriptor {
       sandboxSvg?: string;
       sandboxCap?: StrokeCap;
       customFont?: SlugFontData | null;
+      customAlbum?: SlugAlbumData | null;
       viewportW?: number;
       viewportH?: number;
       dpiScale?: number;
@@ -1221,27 +1222,58 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
         }),
       });
 
-      const svgPath = extras?.sandboxSvg?.trim();
-      if (svgPath) {
-        try {
-          const vb = new OpenSlugVectorBuilder('rgba32float');
-          vb.strokeSVGPath(svgPath, {
-            width: 14,
-            cap: extras?.sandboxCap ?? 'round',
-            join: 'round',
-            color: { r: 1, g: 1, b: 1, a: 1 },
-            gradient: {
-              kind: 'linear',
-              x0: 0, y0: -50, x1: 240, y1: 50,
-              color1: { r: 0.22, g: 0.65, b: 0.96, a: 1 },
-              color2: { r: 0.94, g: 0.34, b: 0.56, a: 1 },
-            },
+      if (extras?.customAlbum) {
+        const alb = extras.customAlbum;
+        if (alb.pictures.length > 0) {
+          const cb = alb.pictures[0].contentBounds;
+          const bw = Math.max(1e-3, cb.maxX - cb.minX);
+          const bh = Math.max(1e-3, cb.maxY - cb.minY);
+          const s = Math.min(340 / bw, 230 / bh);
+          const m = renderer.createAlbumMesh(alb, {
+            pictureIndex: 0,
+            x: -240 - (cb.minX + bw * 0.5) * s,
+            y: -140 - (cb.minY + bh * 0.5) * s,
+            scaleX: s,
+            scaleY: s,
           });
-          const album = vb.build();
-          const m = renderer.createAlbumMesh(album, { x: -420, y: -120, scaleX: 1.7, scaleY: 1.7 });
-          items.push({ kind: 'album', album: { gpu: m.album, mesh: m.mesh } });
-        } catch {
-          // Ignore malformed SVG while user is typing
+          items.push({ kind: 'album', album: { gpu: m.album, mesh: m.mesh }, disableWeight: true });
+        } else if (alb.shapes.length > 0) {
+          const sb = alb.shapes[0].bounds;
+          const bw = Math.max(1e-3, sb.maxX - sb.minX);
+          const bh = Math.max(1e-3, sb.maxY - sb.minY);
+          const s = Math.min(200 / bw, 200 / bh);
+          const m = renderer.createAlbumMesh(alb, {
+            shapeIndex: 0,
+            x: -240 - (sb.minX + bw * 0.5) * s,
+            y: -140 - (sb.minY + bh * 0.5) * s,
+            scaleX: s,
+            scaleY: s,
+          });
+          items.push({ kind: 'album', album: { gpu: m.album, mesh: m.mesh }, disableWeight: true });
+        }
+      } else {
+        const svgPath = extras?.sandboxSvg?.trim();
+        if (svgPath) {
+          try {
+            const vb = new OpenSlugVectorBuilder('rgba32float');
+            vb.strokeSVGPath(svgPath, {
+              width: 14,
+              cap: extras?.sandboxCap ?? 'round',
+              join: 'round',
+              color: { r: 1, g: 1, b: 1, a: 1 },
+              gradient: {
+                kind: 'linear',
+                x0: 0, y0: -50, x1: 240, y1: 50,
+                color1: { r: 0.22, g: 0.65, b: 0.96, a: 1 },
+                color2: { r: 0.94, g: 0.34, b: 0.56, a: 1 },
+              },
+            });
+            const album = vb.build();
+            const m = renderer.createAlbumMesh(album, { x: -420, y: -120, scaleX: 1.7, scaleY: 1.7 });
+            items.push({ kind: 'album', album: { gpu: m.album, mesh: m.mesh } });
+          } catch {
+            // Ignore malformed SVG while user is typing
+          }
         }
       }
 

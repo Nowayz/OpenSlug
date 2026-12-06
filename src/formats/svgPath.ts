@@ -350,9 +350,10 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
  * Create a closed rectangle contour (with optional corner radius `rx`/`ry`).
  * Matches `slugicon.exe`'s 16-curve rounded rect (`3 x 30°` exact tangent arcs per corner).
  */
-export function makeRectContour(x: number, y: number, w: number, h: number, radius = 0): Contour {
-  const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
-  if (r <= EPS) {
+export function makeRectContour(x: number, y: number, w: number, h: number, radiusX = 0, radiusY = radiusX): Contour {
+  const rx = Math.max(0, Math.min(radiusX, w * 0.5));
+  const ry = Math.max(0, Math.min(radiusY, h * 0.5));
+  if (rx <= EPS || ry <= EPS) {
     return {
       curves: [
         { x1: x, y1: y, x2: x + w, y2: y, x3: x + w, y3: y, isLine: true },
@@ -367,28 +368,29 @@ export function makeRectContour(x: number, y: number, w: number, h: number, radi
     curves.push({ x1, y1, x2, y2, x3: x2, y3: y2, isLine: true });
   // Three 30° exact tangent quadratic arcs per 90° corner (`tan(15°) = 2 - sqrt(3) ≈ 0.26794919`)
   const step = Math.PI / 6;
-  const k = r * 0.2679491924311227;
+  const kx = rx * 0.2679491924311227;
+  const ky = ry * 0.2679491924311227;
   const arc90 = (cx: number, cy: number, aStart: number) => {
     for (let i = 0; i < 3; i++) {
       const a0 = aStart + i * step;
       const a1 = a0 + step;
-      const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
-      const x2 = cx + r * Math.cos(a1), y2 = cy + r * Math.sin(a1);
+      const x0 = cx + rx * Math.cos(a0), y0 = cy + ry * Math.sin(a0);
+      const x2 = cx + rx * Math.cos(a1), y2 = cy + ry * Math.sin(a1);
       curves.push({
         x1: x0, y1: y0,
-        x2: x0 - k * Math.sin(a0), y2: y0 + k * Math.cos(a0),
+        x2: x0 - kx * Math.sin(a0), y2: y0 + ky * Math.cos(a0),
         x3: x2, y3: y2,
       });
     }
   };
-  line(x + r, y, x + w - r, y);
-  arc90(x + w - r, y + r, -Math.PI / 2);
-  line(x + w, y + r, x + w, y + h - r);
-  arc90(x + w - r, y + h - r, 0);
-  line(x + w - r, y + h, x + r, y + h);
-  arc90(x + r, y + h - r, Math.PI / 2);
-  line(x, y + h - r, x, y + r);
-  arc90(x + r, y + r, Math.PI);
+  line(x + rx, y, x + w - rx, y);
+  arc90(x + w - rx, y + ry, -Math.PI / 2);
+  line(x + w, y + ry, x + w, y + h - ry);
+  arc90(x + w - rx, y + h - ry, 0);
+  line(x + w - rx, y + h, x + rx, y + h);
+  arc90(x + rx, y + h - ry, Math.PI / 2);
+  line(x, y + h - ry, x, y + ry);
+  arc90(x + rx, y + ry, Math.PI);
   return { curves };
 }
 

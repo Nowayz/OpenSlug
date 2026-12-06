@@ -48,6 +48,21 @@ export interface CompileShapeOptions {
   disableLinearFastPath?: boolean;
   /** Enable cross-shape curve hash deduplication in curveTexture. Default: true. */
   dedupCurves?: boolean;
+  /** Explicit em-space curve origin shift `(emOriginX, emOriginY)` for fp16 precision. */
+  emOrigin?: [number, number];
+  /** Automatically shift high-offset fp16 curves (`|coord| > 1.5`) by bounding center. Default: false. */
+  autoEmOrigin?: boolean;
+  /** Optional callback receiving packed `(runLen << 24) | baseTexel` RLE contour words (`-contours`). */
+  onContourRuns?: (rleWords: number[], totalCurves: number) => void;
+}
+
+export interface MulticolorLayerInput {
+  contours: Contour[];
+  /** sRGB color channels in `[0, 1]`. */
+  r: number;
+  g: number;
+  b: number;
+  a?: number;
 }
 
 interface PlacedCurve {
@@ -360,12 +375,13 @@ export class SlugTextureAtlasBuilder {
           continue;
         }
 
-        // Exact line test: p2 == p3 or collinear within flat epsilon
+        // Exact line test: p2 == p3, p2 == p1, or collinear within flat epsilon
         const cross = Math.abs(dx12 * dy13 - dy12 * dx13);
         const chordLen = Math.hypot(dx13, dy13);
         const isLine =
           c.isLine ||
           (c.x2 === c.x3 && c.y2 === c.y3) ||
+          (c.x2 === c.x1 && c.y2 === c.y1) ||
           cross <= FLAT_EPSILON * Math.max(1, chordLen);
 
         if (!isLine) allLinear = false;
@@ -406,14 +422,49 @@ export class SlugTextureAtlasBuilder {
       };
     }
 
+    // Optional emOrigin shift for high-offset fp16 glyphs (matching slugfont.exe glyph + 0x40/+0x44)
+    let emOriginX = options.emOrigin?.[0] ?? 0;
+    let emOriginY = options.emOrigin?.[1] ?? 0;
+    if (
+      !options.emOrigin &&
+      options.autoEmOrigin &&
+      this.curveFormat === 'rgba16float' &&
+      Math.max(Math.abs(minX), Math.abs(maxX), Math.abs(minY), Math.abs(maxY)) > 1.5
+    ) {
+      emOriginX = 0.5 * (minX + maxX);
+      emOriginY = 0.5 * (minY + maxY);
+    }
+
     // 1. Pack curves into curveTexture (with global hash dedup & connected-endpoint sharing!)
     const placed: PlacedCurve[] = [];
+    const rleWords: number[] = [];
+    let curRunBase = -1;
+    let curRunLen = 0;
+    const recordContourTexel = (tIdx: number): void => {
+      if (!options.onContourRuns) return;
+      if (curRunBase >= 0 && tIdx === curRunBase + curRunLen && curRunLen < 255) {
+        curRunLen++;
+      } else {
+        if (curRunBase >= 0) {
+          rleWords.push(((curRunLen & 0xff) << 24) | (curRunBase & 0x00ffffff));
+        }
+        curRunBase = tIdx;
+        curRunLen = 1;
+      }
+    };
 
     if (allLinear) {
-      // Linear-only fast path (`SLUG_LINEAR`): each segment needs ONLY ONE texel `(p1.x, p1.y, p3.x, p3.y)`
+      // Linear-only fast path (`SLUG_LINEAR`): each segment stores `(p1.x, p1.y, p3.x, p3.y)`.
+      // Append 1 closing endpoint texel `(last.x3, last.y3, 0, 0)` per contour matching `slugicon.exe`
+      // so linear shapes also evaluate cleanly under standard quadratic shaders!
       for (const segs of cleanContours) {
+        if (segs.length === 0) continue;
+        this.ensureCurveRowSpace(segs.length + 1);
         for (const c of segs) {
-          const idx = this.pushCurveTexel(c.x1, c.y1, c.x3, c.y3);
+          const sx1 = c.x1 - emOriginX, sy1 = c.y1 - emOriginY;
+          const sx3 = c.x3 - emOriginX, sy3 = c.y3 - emOriginY;
+          const idx = this.pushCurveTexel(sx1, sy1, sx3, sy3);
+          recordContourTexel(idx);
           const xMin = Math.min(c.x1, c.x3), xMax = Math.max(c.x1, c.x3);
           const yMin = Math.min(c.y1, c.y3), yMax = Math.max(c.y1, c.y3);
           placed.push({
@@ -427,6 +478,8 @@ export class SlugTextureAtlasBuilder {
             isVertFlat: xMin === xMax || Math.abs(xMax - xMin) <= FLAT_EPSILON,
           });
         }
+        const last = segs[segs.length - 1];
+        this.pushCurveTexel(last.x3 - emOriginX, last.y3 - emOriginY, 0, 0);
       }
     } else {
       // Quadratic curve packing with Terathon's exact `sub_140001aa0` hash dedup + endpoint sharing (`cursorX -= 1`)!
@@ -435,16 +488,20 @@ export class SlugTextureAtlasBuilder {
 
       for (const segs of cleanContours) {
         for (const c of segs) {
-          const q1x = this.quantizeCoord(c.x1), q1y = this.quantizeCoord(c.y1);
-          const q2x = this.quantizeCoord(c.x2), q2y = this.quantizeCoord(c.y2);
-          const q3x = this.quantizeCoord(c.x3), q3y = this.quantizeCoord(c.y3);
+          const sx1 = c.x1 - emOriginX, sy1 = c.y1 - emOriginY;
+          const sx2 = c.x2 - emOriginX, sy2 = c.y2 - emOriginY;
+          const sx3 = c.x3 - emOriginX, sy3 = c.y3 - emOriginY;
+
+          const q1x = this.quantizeCoord(sx1), q1y = this.quantizeCoord(sy1);
+          const q2x = this.quantizeCoord(sx2), q2y = this.quantizeCoord(sy2);
+          const q3x = this.quantizeCoord(sx3), q3y = this.quantizeCoord(sy3);
 
           let texX = -1;
           let texY = -1;
           let bucketIdx = 0;
 
           if (dedupCurves) {
-            bucketIdx = this.curveHash(c.x1, c.y1, c.x2, c.y2, c.x3, c.y3);
+            bucketIdx = this.curveHash(sx1, sy1, sx2, sy2, sx3, sy3);
             const bucket = this.curveHashBuckets[bucketIdx];
             for (let b = 0; b < bucket.length; b++) {
               const e = bucket[b];
@@ -461,7 +518,7 @@ export class SlugTextureAtlasBuilder {
           }
 
           if (texX < 0) {
-            const connected = c.x1 === prevP3x && c.y1 === prevP3y;
+            const connected = sx1 === prevP3x && sy1 === prevP3y;
             const curTotal = this.currentCurveIndex();
             const col = curTotal % this.width;
 
@@ -469,24 +526,24 @@ export class SlugTextureAtlasBuilder {
               // Overwrite previous trailing `(prevP3, 0, 0)` texel -> +1 texel/curve!
               const shareIdx = curTotal - 1;
               const baseF = shareIdx * 4;
-              this.curveTexels[baseF + 0] = c.x1;
-              this.curveTexels[baseF + 1] = c.y1;
-              this.curveTexels[baseF + 2] = c.x2;
-              this.curveTexels[baseF + 3] = c.y2;
-              this.pushCurveTexel(c.x3, c.y3, 0, 0);
+              this.curveTexels[baseF + 0] = sx1;
+              this.curveTexels[baseF + 1] = sy1;
+              this.curveTexels[baseF + 2] = sx2;
+              this.curveTexels[baseF + 3] = sy2;
+              this.pushCurveTexel(sx3, sy3, 0, 0);
               texX = shareIdx % this.width;
               texY = (shareIdx / this.width) | 0;
             } else {
               // Ensure 2 contiguous texels on the same row
               this.ensureCurveRowSpace(2);
-              const idx = this.pushCurveTexel(c.x1, c.y1, c.x2, c.y2);
-              this.pushCurveTexel(c.x3, c.y3, 0, 0);
+              const idx = this.pushCurveTexel(sx1, sy1, sx2, sy2);
+              this.pushCurveTexel(sx3, sy3, 0, 0);
               texX = idx % this.width;
               texY = (idx / this.width) | 0;
             }
 
-            prevP3x = c.x3;
-            prevP3y = c.y3;
+            prevP3x = sx3;
+            prevP3y = sy3;
 
             if (dedupCurves) {
               this.curveHashBuckets[bucketIdx].push({
@@ -497,6 +554,8 @@ export class SlugTextureAtlasBuilder {
               });
             }
           }
+
+          recordContourTexel(texY * this.width + texX);
 
           const [exMinX, exMaxX] = c.isLine
             ? [Math.min(c.x1, c.x3), Math.max(c.x1, c.x3)]
@@ -521,6 +580,13 @@ export class SlugTextureAtlasBuilder {
           });
         }
       }
+    }
+
+    if (options.onContourRuns) {
+      if (curRunBase >= 0) {
+        rleWords.push(((curRunLen & 0xff) << 24) | (curRunBase & 0x00ffffff));
+      }
+      options.onContourRuns(rleWords, placed.length);
     }
 
     // 2. Pack optional gradient (3 contiguous curve texels: geom, color1_linear, color2_linear)
@@ -669,10 +735,288 @@ export class SlugTextureAtlasBuilder {
       bandCountY,
       bandScaleX,
       bandScaleY,
+      emOriginX,
+      emOriginY,
       shaderFlags,
       polygon: polyRes.polygon,
       polygonTriangulation: polyRes.triangulation,
     };
+  }
+
+  /**
+   * Compile a multi-layer `SLUG_MULTICOLOR` icon shape (`slugicon.exe` icon mode without `-pict`).
+   * Packs each color layer's bands using a shared bounding box and shared band count, then emits the
+   * exact `spirv/slug.frag` multicolor layer header `[layerCount, 0] + layerCount * [(bandLoc), (linRG, linBA)]`
+   * in `bandTexture` with sRGB->linear byte quantization matching `slugicon.exe` `0x1400be8c0`.
+   */
+  addMulticolorShape(
+    layers: MulticolorLayerInput[],
+    options: CompileShapeOptions = {}
+  ): SlugShapeData {
+    if (layers.length === 0) {
+      return {
+        bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+        bandLocX: 0, bandLocY: 0, bandCountX: 0, bandCountY: 0,
+        bandScaleX: 0, bandScaleY: 0, shaderFlags: 0, polygon: new Float32Array(0),
+      };
+    }
+    if (layers.length === 1) {
+      return this.addShape(layers[0].contours, options);
+    }
+
+    const maxBands = Math.max(1, Math.min(32, options.maxBands ?? 32));
+    const useTightPoly = options.tightPolygon ?? true;
+    const polyVertexCount = useTightPoly ? (options.polyVertexCount ?? 4) : 0;
+    const polyEdgeFactor = options.polyEdgeFactor ?? 1.0;
+
+    let allLinear = !options.disableLinearFastPath;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const allCleanContours: QuadraticCurve[][] = [];
+    const layerCleaned: QuadraticCurve[][][] = [];
+
+    for (const layer of layers) {
+      const cleanedLayer: QuadraticCurve[][] = [];
+      for (const contour of layer.contours) {
+        const segs: QuadraticCurve[] = [];
+        for (const c of contour.curves) {
+          const dx13 = c.x3 - c.x1, dy13 = c.y3 - c.y1;
+          const dx12 = c.x2 - c.x1, dy12 = c.y2 - c.y1;
+          const dx23 = c.x3 - c.x2, dy23 = c.y3 - c.y2;
+          if (Math.hypot(dx12, dy12) < FLAT_EPSILON && Math.hypot(dx23, dy23) < FLAT_EPSILON) continue;
+          const cross = Math.abs(dx12 * dy13 - dy12 * dx13);
+          const chordLen = Math.hypot(dx13, dy13);
+          const isLine =
+            c.isLine ||
+            (c.x2 === c.x3 && c.y2 === c.y3) ||
+            (c.x2 === c.x1 && c.y2 === c.y1) ||
+            cross <= FLAT_EPSILON * Math.max(1, chordLen);
+          if (!isLine) allLinear = false;
+          const clean: QuadraticCurve = isLine
+            ? { x1: c.x1, y1: c.y1, x2: c.x3, y2: c.y3, x3: c.x3, y3: c.y3, isLine: true }
+            : { x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, x3: c.x3, y3: c.y3, isLine: false };
+          segs.push(clean);
+          const [exMinX, exMaxX] = isLine
+            ? [Math.min(clean.x1, clean.x3), Math.max(clean.x1, clean.x3)]
+            : quadAxisBounds(clean.x1, clean.x2, clean.x3);
+          const [exMinY, exMaxY] = isLine
+            ? [Math.min(clean.y1, clean.y3), Math.max(clean.y1, clean.y3)]
+            : quadAxisBounds(clean.y1, clean.y2, clean.y3);
+          if (exMinX < minX) minX = exMinX;
+          if (exMaxX > maxX) maxX = exMaxX;
+          if (exMinY < minY) minY = exMinY;
+          if (exMaxY > maxY) maxY = exMaxY;
+        }
+        if (segs.length > 0) {
+          cleanedLayer.push(segs);
+          allCleanContours.push(segs);
+        }
+      }
+      layerCleaned.push(cleanedLayer);
+    }
+
+    if (allCleanContours.length === 0 || !Number.isFinite(minX)) {
+      return {
+        bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+        bandLocX: 0, bandLocY: 0, bandCountX: 0, bandCountY: 0,
+        bandScaleX: 0, bandScaleY: 0, shaderFlags: 0, polygon: new Float32Array(0),
+      };
+    }
+
+    const bounds: BoundingBox = { minX, minY, maxX, maxY };
+    const spanX = Math.max(maxX - minX, 1e-6);
+    const spanY = Math.max(maxY - minY, 1e-6);
+    const epsX = Math.max(BAND_EPSILON, spanX * BAND_EPSILON);
+    const epsY = Math.max(BAND_EPSILON, spanY * BAND_EPSILON);
+
+    const layerPlaced: PlacedCurve[][] = [];
+    const allPlaced: PlacedCurve[] = [];
+
+    for (const cleanedLayer of layerCleaned) {
+      const placed: PlacedCurve[] = [];
+      let prevP3x = 65536.0;
+      let prevP3y = 65536.0;
+      for (const segs of cleanedLayer) {
+        for (const c of segs) {
+          let texX: number;
+          let texY: number;
+          if (allLinear) {
+            const idx = this.pushCurveTexel(c.x1, c.y1, c.x3, c.y3);
+            texX = idx % this.width;
+            texY = (idx / this.width) | 0;
+          } else {
+            const curTotal = this.currentCurveIndex();
+            const curCol = curTotal % this.width;
+            if (c.x1 === prevP3x && c.y1 === prevP3y && curTotal > 0 && curCol > 0) {
+              const shareIdx = curTotal - 1;
+              const baseF = shareIdx * 4;
+              this.curveTexels[baseF + 0] = c.x1;
+              this.curveTexels[baseF + 1] = c.y1;
+              this.curveTexels[baseF + 2] = c.x2;
+              this.curveTexels[baseF + 3] = c.y2;
+              this.pushCurveTexel(c.x3, c.y3, 0, 0);
+              texX = shareIdx % this.width;
+              texY = (shareIdx / this.width) | 0;
+            } else {
+              this.ensureCurveRowSpace(2);
+              const idx = this.pushCurveTexel(c.x1, c.y1, c.x2, c.y2);
+              this.pushCurveTexel(c.x3, c.y3, 0, 0);
+              texX = idx % this.width;
+              texY = (idx / this.width) | 0;
+            }
+            prevP3x = c.x3;
+            prevP3y = c.y3;
+          }
+          const [exMinX, exMaxX] = c.isLine
+            ? [Math.min(c.x1, c.x3), Math.max(c.x1, c.x3)]
+            : quadAxisBounds(c.x1, c.x2, c.x3);
+          const [exMinY, exMaxY] = c.isLine
+            ? [Math.min(c.y1, c.y3), Math.max(c.y1, c.y3)]
+            : quadAxisBounds(c.y1, c.y2, c.y3);
+          const hMinX = Math.min(c.x1, c.x2, c.x3);
+          const hMaxX = Math.max(c.x1, c.x2, c.x3);
+          const hMinY = Math.min(c.y1, c.y2, c.y3);
+          const hMaxY = Math.max(c.y1, c.y2, c.y3);
+          const pc: PlacedCurve = {
+            texX, texY,
+            exactMinX: exMinX, exactMaxX: exMaxX,
+            exactMinY: exMinY, exactMaxY: exMaxY,
+            hullMinX: hMinX, hullMaxX: hMaxX,
+            hullMinY: hMinY, hullMaxY: hMaxY,
+            isHorizFlat: hMinY === hMaxY || Math.abs(hMaxY - hMinY) <= FLAT_EPSILON,
+            isVertFlat: hMinX === hMaxX || Math.abs(hMaxX - hMinX) <= FLAT_EPSILON,
+          };
+          placed.push(pc);
+          allPlaced.push(pc);
+        }
+      }
+      layerPlaced.push(placed);
+    }
+
+    const bandCountY = selectOptimalBandCount(allPlaced, minY, maxY, maxBands, 'y', epsY);
+    const bandCountX = selectOptimalBandCount(allPlaced, minX, maxX, maxBands, 'x', epsX);
+    const bandScaleX = bandCountX / spanX;
+    const bandScaleY = bandCountY / spanY;
+
+    const layerBandLocs: Array<[number, number]> = [];
+    for (let li = 0; li < layerPlaced.length; li++) {
+      const placed = layerPlaced[li];
+      const hBands: PlacedCurve[][] = Array.from({ length: bandCountY }, () => []);
+      const vBands: PlacedCurve[][] = Array.from({ length: bandCountX }, () => []);
+      for (const pc of placed) {
+        if (!pc.isHorizFlat) {
+          const b0 = Math.max(0, Math.min(bandCountY - 1, Math.floor((pc.exactMinY - epsY - minY) * bandScaleY)));
+          const b1 = Math.max(0, Math.min(bandCountY - 1, Math.floor((pc.exactMaxY + epsY - minY) * bandScaleY)));
+          for (let b = b0; b <= b1; b++) hBands[b].push(pc);
+        }
+        if (!pc.isVertFlat) {
+          const b0 = Math.max(0, Math.min(bandCountX - 1, Math.floor((pc.exactMinX - epsX - minX) * bandScaleX)));
+          const b1 = Math.max(0, Math.min(bandCountX - 1, Math.floor((pc.exactMaxX + epsX - minX) * bandScaleX)));
+          for (let b = b0; b <= b1; b++) vBands[b].push(pc);
+        }
+      }
+      for (const band of hBands) band.sort((a, b) => b.hullMaxX - a.hullMaxX);
+      for (const band of vBands) band.sort((a, b) => b.hullMaxY - a.hullMaxY);
+
+      const totalHeaderSlots = bandCountY + bandCountX;
+      this.ensureBandRowSpace(totalHeaderSlots);
+      const glyphBandIdx = this.currentBandIndex();
+      layerBandLocs.push([glyphBandIdx % this.width, (glyphBandIdx / this.width) | 0]);
+      const headerStartIdx = glyphBandIdx;
+      for (let i = 0; i < totalHeaderSlots; i++) this.pushBandTexel(0, 0);
+
+      const packAxis = (bands: PlacedCurve[][], headerBase: number) => {
+        const links = deduplicateBandsAxis(bands);
+        const writtenOffsets = new Int32Array(bands.length).fill(-1);
+        for (let b = 0; b < bands.length; b++) {
+          if (bands[b].length === 0) { writtenOffsets[b] = 0; continue; }
+          if (links[b].target === b) {
+            this.ensureBandRowSpace(bands[b].length);
+            const listStart = this.currentBandIndex();
+            for (let j = 0; j < bands[b].length; j++) {
+              this.pushBandTexel(bands[b][j].texX, bands[b][j].texY);
+            }
+            writtenOffsets[b] = listStart - glyphBandIdx;
+          }
+        }
+        for (let b = 0; b < bands.length; b++) {
+          const count = bands[b].length;
+          let offset = 0;
+          if (count > 0) {
+            let cur = b, extra = 0;
+            while (links[cur].target !== cur) { extra += links[cur].subOffset; cur = links[cur].target; }
+            offset = writtenOffsets[cur] + extra;
+          }
+          const tPos = (headerBase + b) * 2;
+          this.bandTexels[tPos] = count & 0xffff;
+          this.bandTexels[tPos + 1] = offset & 0xffff;
+        }
+      };
+      packAxis(hBands, headerStartIdx);
+      packAxis(vBands, headerStartIdx + bandCountY);
+    }
+
+    const headerLen = 1 + layers.length * 2;
+    this.ensureBandRowSpace(headerLen);
+    const colorHeaderIdx = this.currentBandIndex();
+    const colorBandLocX = colorHeaderIdx % this.width;
+    const colorBandLocY = (colorHeaderIdx / this.width) | 0;
+    this.pushBandTexel(layers.length, 0);
+    for (let li = 0; li < layers.length; li++) {
+      const l = layers[li];
+      const [lx, ly] = layerBandLocs[li];
+      const linR = Math.max(0, Math.min(255, Math.floor(srgbToLinear(l.r) * 255 + 0.5)));
+      const linG = Math.max(0, Math.min(255, Math.floor(srgbToLinear(l.g) * 255 + 0.5)));
+      const linB = Math.max(0, Math.min(255, Math.floor(srgbToLinear(l.b) * 255 + 0.5)));
+      this.pushBandTexel(lx, ly);
+      this.pushBandTexel((linG << 8) | linR, linB);
+    }
+
+    const polyRes =
+      polyVertexCount > 0
+        ? computeOptimalBoundingPolygon(allCleanContours, polyVertexCount, polyEdgeFactor)
+        : { polygon: new Float32Array(0), triangulation: 1 };
+
+    let shaderFlags = 0;
+    if (allLinear) shaderFlags |= GlyphShaderFlags.Linear;
+    if (options.evenOdd) shaderFlags |= GlyphShaderFlags.EvenOdd;
+
+    return {
+      bounds,
+      bandLocX: layerBandLocs[0][0],
+      bandLocY: layerBandLocs[0][1],
+      bandCountX,
+      bandCountY,
+      bandScaleX,
+      bandScaleY,
+      shaderFlags,
+      isMulticolor: true,
+      colorBandLocX,
+      colorBandLocY,
+      polygon: polyRes.polygon,
+      polygonTriangulation: polyRes.triangulation,
+    };
+  }
+
+  /**
+   * Bake Terathon's precompiled 1×1 unit `[0,1]×[0,1]` bar glyph used by `.slug` font
+   * `'UNDR'` and `'STRK'` properties (`SlugVulkan.exe` `BuildBarGeometry`).
+   */
+  addUnitBarShape(): { bandLocX: number; bandLocY: number } {
+    const unitBar: Contour = {
+      curves: [
+        { x1: 0, y1: 0, x2: 1, y2: 0, x3: 1, y3: 0, isLine: true },
+        { x1: 1, y1: 0, x2: 1, y2: 1, x3: 1, y3: 1, isLine: true },
+        { x1: 1, y1: 1, x2: 0, y2: 1, x3: 0, y3: 1, isLine: true },
+        { x1: 0, y1: 1, x2: 0, y2: 0, x3: 0, y3: 0, isLine: true },
+      ],
+    };
+    const shape = this.addShape([unitBar], {
+      maxBands: 1,
+      tightPolygon: false,
+      disableLinearFastPath: true,
+      dedupCurves: false,
+    });
+    return { bandLocX: shape.bandLocX, bandLocY: shape.bandLocY };
   }
 
   /**

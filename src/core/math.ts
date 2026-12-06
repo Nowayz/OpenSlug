@@ -684,7 +684,14 @@ export function computeOptimalBoundingPolygon(
         }
       }
     }
-    return { len: kLen, ang: kAng, interX, interY };
+    // Precompute angle -> first index >= angle LUT (eliminates O(m) linear skipping in nested loops!)
+    const firstGe = new Uint16Array(257);
+    let ptr = 0;
+    for (let a = 0; a <= 256; a++) {
+      while (ptr < kLen && kAng[ptr] < a) ptr++;
+      firstGe[a] = ptr;
+    }
+    return { len: kLen, ang: kAng, interX, interY, firstGe };
   };
 
   // 2. Optimal 3-gon search (`sub_140080c40`, 128-dir pruned set)
@@ -739,7 +746,7 @@ export function computeOptimalBoundingPolygon(
   // 3. 64-dir pruned set for 4-gon, 5-gon, and 6-gon
   const L64 = pruneLines(2);
   const m = L64.len;
-  const ang = L64.ang, ix = L64.interX, iy = L64.interY;
+  const ang = L64.ang, ix = L64.interX, iy = L64.interY, firstGe = L64.firstGe;
 
   // 3a. Optimal 4-gon search (`sub_140080530` / `sub_1400805f4`)
   for (let i0 = 0; i0 < m; i0++) {
@@ -750,18 +757,18 @@ export function computeOptimalBoundingPolygon(
     const a3LoBase = a0 + 0x90, a3HiBase = Math.min(0xff, a0 + 0xf8);
     const r0 = i0 * m;
 
-    for (let i1 = i0 + 1; i1 < m; i1++) {
+    const i1Start = Math.max(i0 + 1, firstGe[a1Lo]);
+    for (let i1 = i1Start; i1 < m; i1++) {
       const a1 = ang[i1];
-      if (a1 < a1Lo) continue;
       if (a1 > a1Hi) break;
       const v0x = ix[r0 + i1], v0y = iy[r0 + i1];
       const a2Lo = a1 + 0x08 > a2LoBase ? a1 + 0x08 : a2LoBase;
       const a2Hi = a1 + 0x70 < a2HiBase ? a1 + 0x70 : a2HiBase;
       const r1 = i1 * m;
 
-      for (let i2 = i1 + 1; i2 < m; i2++) {
+      const i2Start = Math.max(i1 + 1, firstGe[a2Lo]);
+      for (let i2 = i2Start; i2 < m; i2++) {
         const a2 = ang[i2];
-        if (a2 < a2Lo) continue;
         if (a2 > a2Hi) break;
         const v1x = ix[r1 + i2], v1y = iy[r1 + i2];
         const a3Lo = a2 + 0x08 > a3LoBase ? a2 + 0x08 : a3LoBase;
@@ -771,9 +778,9 @@ export function computeOptimalBoundingPolygon(
         const e0x = v1x - v0x, e0y = v1y - v0y;
         const e0Sq = e0x * e0x + e0y * e0y;
 
-        for (let i3 = i2 + 1; i3 < m; i3++) {
+        const i3Start = Math.max(i2 + 1, firstGe[a3Lo]);
+        for (let i3 = i3Start; i3 < m; i3++) {
           const a3 = ang[i3];
-          if (a3 < a3Lo) continue;
           if (a3 > a3Hi) break;
           const v2x = ix[r2 + i3], v2y = iy[r2 + i3];
           const v3x = ix[i3 * m + i0], v3y = iy[i3 * m + i0];
@@ -781,14 +788,19 @@ export function computeOptimalBoundingPolygon(
           const area = 0.5 * ((v2x - v0x) * (v3y - v1y) - (v2y - v0y) * (v3x - v1x));
           if (area <= 0 || area >= bestCost) continue;
 
-          const e1Sq = (v2x - v1x) ** 2 + (v2y - v1y) ** 2;
-          const e2Sq = (v3x - v2x) ** 2 + (v3y - v2y) ** 2;
-          const e3Sq = (v0x - v3x) ** 2 + (v0y - v3y) ** 2;
+          const e1x = v2x - v1x, e1y = v2y - v1y;
+          const e2x = v3x - v2x, e2y = v3y - v2y;
+          const e3x = v0x - v3x, e3y = v0y - v3y;
+          const e1Sq = e1x * e1x + e1y * e1y;
+          const e2Sq = e2x * e2x + e2y * e2y;
+          const e3Sq = e3x * e3x + e3y * e3y;
           const thresh = 0.0625 * area; // k_4 = 1/16
           if (Math.min(e0Sq, e1Sq, e2Sq, e3Sq) <= thresh * thresh) continue;
 
-          const d02Sq = (v2x - v0x) ** 2 + (v2y - v0y) ** 2;
-          const d13Sq = (v3x - v1x) ** 2 + (v3y - v1y) ** 2;
+          const d02x = v2x - v0x, d02y = v2y - v0y;
+          const d13x = v3x - v1x, d13y = v3y - v1y;
+          const d02Sq = d02x * d02x + d02y * d02y;
+          const d13Sq = d13x * d13x + d13y * d13y;
           const minDiag = Math.sqrt(d02Sq <= d13Sq ? d02Sq : d13Sq);
           const cost = area + edgeWeight * minDiag;
           if (cost < bestCost) {
@@ -816,39 +828,46 @@ export function computeOptimalBoundingPolygon(
       const a4LoBase = a0 + 0xb0, a4HiBase = Math.min(0xff, a0 + 0xec);
       const r0 = i0 * m;
 
-      for (let i1 = i0 + 1; i1 < m; i1++) {
+      const i1Start = Math.max(i0 + 1, firstGe[a1Lo]);
+      for (let i1 = i1Start; i1 < m; i1++) {
         const a1 = ang[i1];
-        if (a1 < a1Lo) continue;
         if (a1 > a1Hi) break;
         const v0x = ix[r0 + i1], v0y = iy[r0 + i1];
         const a2Lo = a1 + 0x14 > a2LoBase ? a1 + 0x14 : a2LoBase;
         const a2Hi = a1 + 0x50 < a2HiBase ? a1 + 0x50 : a2HiBase;
         const r1 = i1 * m;
 
-        for (let i2 = i1 + 1; i2 < m; i2++) {
+        const i2Start = Math.max(i1 + 1, firstGe[a2Lo]);
+        for (let i2 = i2Start; i2 < m; i2++) {
           const a2 = ang[i2];
-          if (a2 < a2Lo) continue;
           if (a2 > a2Hi) break;
           const v1x = ix[r1 + i2], v1y = iy[r1 + i2];
           const a3Lo = a2 + 0x14 > a3LoBase ? a2 + 0x14 : a3LoBase;
           const a3Hi = a2 + 0x50 < a3HiBase ? a2 + 0x50 : a3HiBase;
           const r2 = i2 * m;
-          const e0Sq = (v1x - v0x) ** 2 + (v1y - v0y) ** 2;
+          const e0x = v1x - v0x, e0y = v1y - v0y;
+          const e0Sq = e0x * e0x + e0y * e0y;
 
-          for (let i3 = i2 + 1; i3 < m; i3++) {
+          const i3Start = Math.max(i2 + 1, firstGe[a3Lo]);
+          for (let i3 = i3Start; i3 < m; i3++) {
             const a3 = ang[i3];
-            if (a3 < a3Lo) continue;
             if (a3 > a3Hi) break;
             const v2x = ix[r2 + i3], v2y = iy[r2 + i3];
+            const area012 = e0x * (v2y - v0y) - e0y * (v2x - v0x);
+            // Lossless convex area bound: remaining CCW triangles have strictly positive area!
+            if (area012 <= 0 || area012 >= 2 * bestCost) continue;
+
             const a4Lo = a3 + 0x14 > a4LoBase ? a3 + 0x14 : a4LoBase;
             const a4Hi = a3 + 0x50 < a4HiBase ? a3 + 0x50 : a4HiBase;
             const r3 = i3 * m;
-            const e1Sq = (v2x - v1x) ** 2 + (v2y - v1y) ** 2;
-            const area012 = (v1x - v0x) * (v2y - v0y) - (v1y - v0y) * (v2x - v0x);
+            const e1x = v2x - v1x, e1y = v2y - v1y;
+            const e1Sq = e1x * e1x + e1y * e1y;
+            const minE01 = e0Sq < e1Sq ? e0Sq : e1Sq;
+            const d02 = Math.hypot(v2x - v0x, v2y - v0y);
 
-            for (let i4 = i3 + 1; i4 < m; i4++) {
+            const i4Start = Math.max(i3 + 1, firstGe[a4Lo]);
+            for (let i4 = i4Start; i4 < m; i4++) {
               const a4 = ang[i4];
-              if (a4 < a4Lo) continue;
               if (a4 > a4Hi) break;
               const v3x = ix[r3 + i4], v3y = iy[r3 + i4];
               const v4x = ix[i4 * m + i0], v4y = iy[i4 * m + i0];
@@ -860,13 +879,17 @@ export function computeOptimalBoundingPolygon(
               );
               if (area <= 0 || area >= bestCost) continue;
 
-              const e2Sq = (v3x - v2x) ** 2 + (v3y - v2y) ** 2;
-              const e3Sq = (v4x - v3x) ** 2 + (v4y - v3y) ** 2;
-              const e4Sq = (v0x - v4x) ** 2 + (v0y - v4y) ** 2;
-              const thresh = 0.125 * area; // k_5 = 1/8
-              if (Math.min(e0Sq, e1Sq, e2Sq, e3Sq, e4Sq) <= thresh * thresh) continue;
+              const e2x = v3x - v2x, e2y = v3y - v2y;
+              const e3x = v4x - v3x, e3y = v4y - v3y;
+              const e4x = v0x - v4x, e4y = v0y - v4y;
+              const threshSq = (0.125 * area) * (0.125 * area); // k_5 = 1/8
+              if (
+                minE01 <= threshSq ||
+                e2x * e2x + e2y * e2y <= threshSq ||
+                e3x * e3x + e3y * e3y <= threshSq ||
+                e4x * e4x + e4y * e4y <= threshSq
+              ) continue;
 
-              const d02 = Math.hypot(v2x - v0x, v2y - v0y);
               const d03 = Math.hypot(v3x - v0x, v3y - v0y);
               const d13 = Math.hypot(v3x - v1x, v3y - v1y);
               const d14 = Math.hypot(v4x - v1x, v4y - v1y);
@@ -908,50 +931,66 @@ export function computeOptimalBoundingPolygon(
       const a5LoBase = a0 + 0xc0, a5HiBase = Math.min(0xff, a0 + 0xec);
       const r0 = i0 * m;
 
-      for (let i1 = i0 + 1; i1 < m; i1++) {
+      const i1Start = Math.max(i0 + 1, firstGe[a1Lo]);
+      for (let i1 = i1Start; i1 < m; i1++) {
         const a1 = ang[i1];
-        if (a1 < a1Lo) continue;
         if (a1 > a1Hi) break;
         const v0x = ix[r0 + i1], v0y = iy[r0 + i1];
         const a2Lo = a1 + 0x14;
         const a2Hi = a1 + 0x40 < a2HiBase ? a1 + 0x40 : a2HiBase;
         const r1 = i1 * m;
 
-        for (let i2 = i1 + 1; i2 < m; i2++) {
+        const i2Start = Math.max(i1 + 1, firstGe[a2Lo]);
+        for (let i2 = i2Start; i2 < m; i2++) {
           const a2 = ang[i2];
-          if (a2 < a2Lo) continue;
           if (a2 > a2Hi) break;
           const v1x = ix[r1 + i2], v1y = iy[r1 + i2];
           const a3Lo = a2 + 0x14 > a3LoBase ? a2 + 0x14 : a3LoBase;
           const a3Hi = a2 + 0x40 < a3HiBase ? a2 + 0x40 : a3HiBase;
           const r2 = i2 * m;
-          const e0Sq = (v1x - v0x) ** 2 + (v1y - v0y) ** 2;
+          const e0x = v1x - v0x, e0y = v1y - v0y;
+          const e0Sq = e0x * e0x + e0y * e0y;
 
-          for (let i3 = i2 + 1; i3 < m; i3++) {
+          const i3Start = Math.max(i2 + 1, firstGe[a3Lo]);
+          for (let i3 = i3Start; i3 < m; i3++) {
             const a3 = ang[i3];
-            if (a3 < a3Lo) continue;
             if (a3 > a3Hi) break;
             const v2x = ix[r2 + i3], v2y = iy[r2 + i3];
+            const area012 = e0x * (v2y - v0y) - e0y * (v2x - v0x);
+            if (area012 <= 0 || area012 >= 2 * bestCost) continue;
+
             const a4Lo = a3 + 0x14 > a4LoBase ? a3 + 0x14 : a4LoBase;
             const a4Hi = a3 + 0x40 < a4HiBase ? a3 + 0x40 : a4HiBase;
             const r3 = i3 * m;
-            const e1Sq = (v2x - v1x) ** 2 + (v2y - v1y) ** 2;
-            const area012 = (v1x - v0x) * (v2y - v0y) - (v1y - v0y) * (v2x - v0x);
+            const e1x = v2x - v1x, e1y = v2y - v1y;
+            const e1Sq = e1x * e1x + e1y * e1y;
+            const minE01 = e0Sq < e1Sq ? e0Sq : e1Sq;
+            const d02 = Math.hypot(v2x - v0x, v2y - v0y);
 
-            for (let i4 = i3 + 1; i4 < m; i4++) {
+            const i4Start = Math.max(i3 + 1, firstGe[a4Lo]);
+            for (let i4 = i4Start; i4 < m; i4++) {
               const a4 = ang[i4];
-              if (a4 < a4Lo) continue;
               if (a4 > a4Hi) break;
               const v3x = ix[r3 + i4], v3y = iy[r3 + i4];
+              const tri023 = (v2x - v0x) * (v3y - v0y) - (v2y - v0y) * (v3x - v0x);
+              const area0123 = area012 + tri023;
+              // Lossless convex area bound: remaining 2 triangles have strictly positive area!
+              if (tri023 <= 0 || area0123 >= 2 * bestCost) continue;
+
               const a5Lo = a4 + 0x14 > a5LoBase ? a4 + 0x14 : a5LoBase;
               const a5Hi = a4 + 0x40 < a5HiBase ? a4 + 0x40 : a5HiBase;
               const r4 = i4 * m;
-              const e2Sq = (v3x - v2x) ** 2 + (v3y - v2y) ** 2;
-              const area0123 = area012 + (v2x - v0x) * (v3y - v0y) - (v2y - v0y) * (v3x - v0x);
+              const e2x = v3x - v2x, e2y = v3y - v2y;
+              const e2Sq = e2x * e2x + e2y * e2y;
+              const minE012 = minE01 < e2Sq ? minE01 : e2Sq;
+              // Lossless sliver bound: area >= 0.5*area0123 => threshSq >= (0.1875 * area0123)^2
+              const minThreshSq = (0.1875 * area0123) * (0.1875 * area0123);
+              if (minE012 <= minThreshSq) continue;
 
-              for (let i5 = i4 + 1; i5 < m; i5++) {
+              let d03 = -1, d13 = -1;
+              const i5Start = Math.max(i4 + 1, firstGe[a5Lo]);
+              for (let i5 = i5Start; i5 < m; i5++) {
                 const a5 = ang[i5];
-                if (a5 < a5Lo) continue;
                 if (a5 > a5Hi) break;
                 const v4x = ix[r4 + i5], v4y = iy[r4 + i5];
                 const v5x = ix[i5 * m + i0], v5y = iy[i5 * m + i0];
@@ -963,16 +1002,20 @@ export function computeOptimalBoundingPolygon(
                 );
                 if (area <= 0 || area >= bestCost) continue;
 
-                const e3Sq = (v4x - v3x) ** 2 + (v4y - v3y) ** 2;
-                const e4Sq = (v5x - v4x) ** 2 + (v5y - v4y) ** 2;
-                const e5Sq = (v0x - v5x) ** 2 + (v0y - v5y) ** 2;
-                const thresh = 0.375 * area; // k_6 = 3/8
-                if (Math.min(e0Sq, e1Sq, e2Sq, e3Sq, e4Sq, e5Sq) <= thresh * thresh) continue;
+                const threshSq = (0.375 * area) * (0.375 * area); // k_6 = 3/8
+                if (minE012 <= threshSq) continue;
+                const e3x = v4x - v3x, e3y = v4y - v3y;
+                if (e3x * e3x + e3y * e3y <= threshSq) continue;
+                const e4x = v5x - v4x, e4y = v5y - v4y;
+                if (e4x * e4x + e4y * e4y <= threshSq) continue;
+                const e5x = v0x - v5x, e5y = v0y - v5y;
+                if (e5x * e5x + e5y * e5y <= threshSq) continue;
 
-                const d02 = Math.hypot(v2x - v0x, v2y - v0y);
-                const d03 = Math.hypot(v3x - v0x, v3y - v0y);
+                if (d03 < 0) {
+                  d03 = Math.hypot(v3x - v0x, v3y - v0y);
+                  d13 = Math.hypot(v3x - v1x, v3y - v1y);
+                }
                 const d04 = Math.hypot(v4x - v0x, v4y - v0y);
-                const d13 = Math.hypot(v3x - v1x, v3y - v1y);
                 const d14 = Math.hypot(v4x - v1x, v4y - v1y);
                 const d15 = Math.hypot(v5x - v1x, v5y - v1y);
                 const d24 = Math.hypot(v4x - v2x, v4y - v2y);
