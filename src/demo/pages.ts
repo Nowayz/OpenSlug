@@ -7,6 +7,7 @@
  */
 
 import {
+  compileSvgToSlug,
   OpenSlugRenderer,
   OpenSlugTextObject,
   OpenSlugVectorBuilder,
@@ -21,6 +22,19 @@ import {
   type StrokeCap,
   type TextLayoutOptions,
 } from '../index';
+import mascotSvgRaw from '../../assets/openslug-mascot.svg?raw';
+
+let cachedMascotResult: ReturnType<typeof compileSvgToSlug> | null = null;
+function getCompiledMascot(): ReturnType<typeof compileSvgToSlug> {
+  if (!cachedMascotResult) {
+    cachedMascotResult = compileSvgToSlug(mascotSvgRaw, {
+      pictureMode: true,
+      curveFormat: 'rgba32float',
+      polyVertexCount: 6,
+    });
+  }
+  return cachedMascotResult;
+}
 
 export interface DemoAssets {
   fonts: Map<string, SlugFontData>;
@@ -1285,6 +1299,75 @@ export const DEMO_PAGES: DemoPageDescriptor[] = [
         extraShaderFlags: ShaderFlags.Gradient,
         destroy: makeDestroyer(items),
       } as BuiltPage;
+    },
+  },
+
+  // =========================================================================
+  // PAGE 14: OpenSlug Vector Mascot ("Sluggy" — Curves, Gradients & Direct Strokes)
+  // =========================================================================
+  {
+    id: 'mascot',
+    title: '14. OpenSlug Mascot — Vector Curves & Gradients',
+    async build(renderer, assets, dark) {
+      const items: PageSceneItem[] = [];
+      const [gill, arial] = await Promise.all([
+        assets.getFont('gillbd.slug'),
+        assets.getFont('arial.slug'),
+      ]);
+      const tc = themeColors(dark);
+
+      const compiled = getCompiledMascot();
+      const cb = compiled.album.pictures[0].contentBounds;
+      const bw = Math.max(1, cb.maxX - cb.minX);
+      const bh = Math.max(1, cb.maxY - cb.minY);
+      const scale = Math.min(720 / bw, 440 / bh);
+      const mascotMesh = renderer.createAlbumMesh(compiled.album, {
+        pictureIndex: 0,
+        x: -(cb.minX + bw * 0.5) * scale,
+        y: 20 - (cb.minY + bh * 0.5) * scale,
+        scaleX: scale,
+        scaleY: scale,
+      });
+      items.push({
+        kind: 'album',
+        album: { gpu: mascotMesh.album, mesh: mascotMesh.mesh },
+        disableWeight: true,
+      });
+
+      items.push({
+        kind: 'text',
+        text: renderer.createText(gill, 'Meet Sluggy — OpenSlug WebGPU Mascot', {
+          fontSize: 28,
+          align: 'center',
+          color: tc.heading,
+          originX: 0,
+          originY: -222,
+        }),
+      });
+
+      const st = compiled.stats;
+      items.push({
+        kind: 'text',
+        text: renderer.createText(
+          arial,
+          `Compiled live from openslug-mascot.svg → .slug v7.6 (${(st.outputBytes / 1024).toFixed(1)} KiB) · ${st.shapeCount} shapes · ${st.meshTriangleCount} direct-stroke tris · 32 linear & radial gradients · Press F for 6-gon hulls or T for theme`,
+          {
+            fontSize: 13.5,
+            align: 'center',
+            color: tc.sub,
+            originX: 0,
+            originY: -252,
+          }
+        ),
+      });
+
+      return {
+        title: 'OpenSlug Mascot',
+        items,
+        sceneWidth: 960,
+        sceneHeight: 620,
+        destroy: makeDestroyer(items),
+      };
     },
   },
 ];

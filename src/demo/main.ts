@@ -275,7 +275,8 @@ async function main(): Promise<void> {
         statsBar.textContent = `Compiled ${compiled.stats.outlineFormat} "${compiled.stats.familyName}" (${compiled.stats.glyphCount} glyphs, ${dt} ms)`;
       }
       if (DEMO_PAGES[pageIndex].id !== 'sandbox') {
-        await loadPage(DEMO_PAGES.length - 1);
+        const sbIdx = DEMO_PAGES.findIndex((p) => p.id === 'sandbox');
+        await loadPage(sbIdx >= 0 ? sbIdx : DEMO_PAGES.length - 1);
       } else {
         await loadPage(pageIndex, true);
       }
