@@ -16,6 +16,7 @@ Rather than a literal 1:1 Vulkan/D3D12 translation, OpenSlug adapts Slug specifi
 6. **Single-Batch Analytic Decorations:** Underlines, strikethroughs, and highlights use a sentinel fast path (`glyph.z == 0xFFFF`) inside the exact same draw batch with analytic sub-pixel edge AA.
 7. **Automatic 256-Byte Texture Row Padding & Strict WGSL Uniformity:** Handles `queue.writeTexture` row alignment automatically for narrow albums and computes `fwidth()` strictly in uniform control flow at fragment entry.
 8. **WebGPU-Native Wireframe Visualization:** Lazily builds explicit edge `line-list` index buffers (since WebGPU omits `polygonMode: 'line'`).
+9. **Per-Pixel Backdrop-Aware Perceptual Linear Blending (`weightMode: 'backdrop'`, `OpenSlugBackdrop`):** `configureSlugCanvas()` configures `*-srgb` view formats with `COPY_SRC` so coverage blends in linear light; `fs_main_backdrop` reads the linearized destination surface per fragment and applies a closed-form perceptual lightness match ($\tilde{c} = c + c(1-c)\max(\sqrt{Y_B}-\sqrt{Y_F},0)/(\sqrt{Y_B}+\sqrt{Y_F}+\epsilon)$) across arbitrary foreground/background colour pairs (falling back smoothly to single-pass `'adaptive'` weighting when no backdrop view is supplied).
 
 ## Full Library Capabilities
 
@@ -39,10 +40,10 @@ import {
   ShaderFlags,
 } from 'openslug';
 
-// 1. Initialize WebGPU + OpenSlugRenderer (linear-light sRGB blending + adaptive dark/light optical weight)
+// 1. Initialize WebGPU + OpenSlugRenderer (linear-light sRGB + per-pixel backdrop-aware perceptual weight)
 const { renderer, context } = await OpenSlugRenderer.createWithCanvas(canvas, {
   preferSRGB: true,
-  weightMode: 'adaptive',
+  weightMode: 'backdrop',
 });
 
 // 2. Load a precompiled .slug font OR compile any .ttf font at runtime

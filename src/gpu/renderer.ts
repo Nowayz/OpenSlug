@@ -38,11 +38,12 @@ import { layoutText, type TextLayoutResult } from '../layout/textLayout';
 /**
  * Controls how `ShaderFlags.Weight` adjusts glyph coverage:
  * - `'uniform'` (default): classic Slug `sqrt(coverage)` for all colors (exact Slug v7.6 parity).
- * - `'adaptive'`: luminance-aware optical weight on linear-light targets — applies full `sqrt(coverage)`
- *   for dark ink on bright backgrounds and smoothly fades to pure linear coverage for bright ink so
- *   light-on-dark text stays crisp without blooming into fake-bold.
+ * - `'adaptive'`: single-pass foreground-luminance optical weight (no backdrop copy needed).
+ * - `'backdrop'`: per-pixel backdrop-aware perceptual linear blending reading the destination
+ *   surface via `RenderPassOptions.backdrop` (`fs_main_backdrop`), falling back to `'adaptive'`
+ *   if no backdrop view is provided.
  */
-export type WeightMode = 'uniform' | 'adaptive';
+export type WeightMode = 'uniform' | 'adaptive' | 'backdrop';
 
 export interface ConfigureSlugCanvasOptions {
   /** Prefer an `-srgb` view format for physically linear coverage blending (default: true). */
@@ -51,7 +52,7 @@ export interface ConfigureSlugCanvasOptions {
   alphaMode?: GPUCanvasAlphaMode;
   /** Base swapchain format (defaults to `navigator.gpu.getPreferredCanvasFormat()`). */
   format?: GPUTextureFormat;
-  /** Optional swapchain texture usage flags. */
+  /** Optional swapchain texture usage flags (default: `RENDER_ATTACHMENT | COPY_SRC` for backdrop blending). */
   usage?: GPUTextureUsageFlags;
 }
 
@@ -66,6 +67,8 @@ export interface ConfiguredSlugCanvas {
   viewFormats: GPUTextureFormat[];
   /** Applied canvas alpha mode. */
   alphaMode: GPUCanvasAlphaMode;
+  /** Applied texture usage flags (includes `COPY_SRC` when supported). */
+  usage?: GPUTextureUsageFlags;
 }
 
 /** Converts a single sRGB channel in `[0, 1]` to linear light. */
@@ -103,30 +106,155 @@ export function configureSlugCanvas(
   const alphaMode = options.alphaMode ?? 'opaque';
   const wantSRGB = options.preferSRGB ?? true;
   const srgbFormat = wantSRGB ? resolveSRGBFormat(baseFormat) : baseFormat;
-  const baseCfg: GPUCanvasConfiguration = {
-    device,
-    format: baseFormat,
-    alphaMode,
-    ...(options.usage !== undefined ? { usage: options.usage } : {}),
+  const hasUsageEnum = typeof GPUTextureUsage !== 'undefined';
+  const preferredUsage =
+    options.usage !== undefined
+      ? options.usage
+      : hasUsageEnum
+        ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+        : undefined;
+  const fallbackUsage =
+    options.usage !== undefined
+      ? options.usage
+      : hasUsageEnum
+        ? GPUTextureUsage.RENDER_ATTACHMENT
+        : undefined;
+
+  const tryConfigure = (viewFormats: GPUTextureFormat[], usage?: GPUTextureUsageFlags): boolean => {
+    try {
+      context.configure({
+        device,
+        format: baseFormat,
+        alphaMode,
+        ...(viewFormats.length ? { viewFormats } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   if (srgbFormat !== baseFormat) {
-    try {
-      const viewFormats: GPUTextureFormat[] = [srgbFormat];
-      context.configure({ ...baseCfg, viewFormats });
-      return { baseFormat, format: srgbFormat, isSRGB: true, viewFormats, alphaMode };
-    } catch {
-      // Adapter/browser rejected sRGB viewFormats; fall back to base swapchain format.
+    const vf: GPUTextureFormat[] = [srgbFormat];
+    if (tryConfigure(vf, preferredUsage)) {
+      return { baseFormat, format: srgbFormat, isSRGB: true, viewFormats: vf, alphaMode, usage: preferredUsage };
+    }
+    if (fallbackUsage !== preferredUsage && tryConfigure(vf, fallbackUsage)) {
+      return { baseFormat, format: srgbFormat, isSRGB: true, viewFormats: vf, alphaMode, usage: fallbackUsage };
     }
   }
-  context.configure(baseCfg);
+  if (tryConfigure([], preferredUsage)) {
+    return {
+      baseFormat,
+      format: baseFormat,
+      isSRGB: baseFormat.endsWith('-srgb'),
+      viewFormats: [],
+      alphaMode,
+      usage: preferredUsage,
+    };
+  }
+  context.configure({
+    device,
+    format: baseFormat,
+    alphaMode,
+    ...(fallbackUsage !== undefined ? { usage: fallbackUsage } : {}),
+  });
   return {
     baseFormat,
     format: baseFormat,
     isSRGB: baseFormat.endsWith('-srgb'),
     viewFormats: [],
     alphaMode,
+    usage: fallbackUsage,
   };
+}
+
+/**
+ * Reusable backdrop snapshot texture for per-pixel backdrop-aware text blending (`weightMode: 'backdrop'`).
+ * Allocates lazily to match the render target's underlying format and copies only the dirty text region.
+ */
+export class OpenSlugBackdrop {
+  readonly device: GPUDevice;
+  texture: GPUTexture | null = null;
+  view: GPUTextureView | null = null;
+  width = 0;
+  height = 0;
+  textureFormat: GPUTextureFormat | null = null;
+  viewFormat: GPUTextureFormat | null = null;
+
+  constructor(device: GPUDevice) {
+    this.device = device;
+  }
+
+  /** Ensures a backdrop texture matching `srcFormat` (with optional `viewFormat`, e.g. `*-srgb`). */
+  ensure(
+    width: number,
+    height: number,
+    srcFormat: GPUTextureFormat,
+    viewFormat: GPUTextureFormat = srcFormat
+  ): GPUTextureView {
+    const w = Math.max(1, width | 0);
+    const h = Math.max(1, height | 0);
+    if (
+      !this.texture ||
+      this.width !== w ||
+      this.height !== h ||
+      this.textureFormat !== srcFormat ||
+      this.viewFormat !== viewFormat
+    ) {
+      this.texture?.destroy();
+      const needViewFmt = viewFormat !== srcFormat;
+      this.texture = this.device.createTexture({
+        label: 'OpenSlug:backdrop',
+        size: [w, h],
+        format: srcFormat,
+        ...(needViewFmt ? { viewFormats: [viewFormat] } : {}),
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.view = needViewFmt ? this.texture.createView({ format: viewFormat }) : this.texture.createView();
+      this.width = w;
+      this.height = h;
+      this.textureFormat = srcFormat;
+      this.viewFormat = viewFormat;
+    }
+    return this.view!;
+  }
+
+  /** Copies `[x, y, w, h]` from `srcTexture` into the same pixel coordinates of the backdrop texture. */
+  copyRegion(
+    encoder: GPUCommandEncoder,
+    srcTexture: GPUTexture,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    viewFormat: GPUTextureFormat = srcTexture.format
+  ): GPUTextureView {
+    const view = this.ensure(srcTexture.width, srcTexture.height, srcTexture.format, viewFormat);
+    const x0 = Math.max(0, Math.min(srcTexture.width, Math.floor(x)));
+    const y0 = Math.max(0, Math.min(srcTexture.height, Math.floor(y)));
+    const x1 = Math.max(x0, Math.min(srcTexture.width, Math.ceil(x + w)));
+    const y1 = Math.max(y0, Math.min(srcTexture.height, Math.ceil(y + h)));
+    if (x1 > x0 && y1 > y0) {
+      encoder.copyTextureToTexture(
+        { texture: srcTexture, origin: [x0, y0] },
+        { texture: this.texture!, origin: [x0, y0] },
+        [x1 - x0, y1 - y0]
+      );
+    }
+    return view;
+  }
+
+  destroy(): void {
+    this.texture?.destroy();
+    this.texture = null;
+    this.view = null;
+    this.width = 0;
+    this.height = 0;
+    this.textureFormat = null;
+    this.viewFormat = null;
+  }
 }
 
 export interface OpenSlugRendererOptions {
@@ -138,7 +266,7 @@ export interface OpenSlugRendererOptions {
   depthFormat?: GPUTextureFormat;
   /** Enable linear vertex color conversion (auto-enabled for *-srgb formats if omitted). */
   linearVertexColor?: boolean;
-  /** How `ShaderFlags.Weight` adjusts coverage: `'uniform'` (default) or `'adaptive'` (luminance-aware). */
+  /** How `ShaderFlags.Weight` adjusts coverage: `'uniform'` (default), `'adaptive'`, or `'backdrop'`. */
   weightMode?: WeightMode;
   /** Depth compare function when depthFormat is set (default: 'less-equal'). */
   depthCompare?: GPUCompareFunction;
@@ -167,6 +295,11 @@ export interface RenderPassOptions {
   linearVertexColor?: boolean;
   /** Override `ShaderFlags.Weight` mode for this pass (defaults to renderer.weightMode). */
   weightMode?: WeightMode;
+  /**
+   * Snapshot view of the destination render target (matching `format`, e.g. `bgra8unorm-srgb`)
+   * for per-pixel backdrop-aware perceptual blending when `weightMode === 'backdrop'`.
+   */
+  backdrop?: GPUTextureView;
   /** Target viewport dimensions used to reset scissor rects after a scissored draw. */
   viewportWidth?: number;
   viewportHeight?: number;
@@ -261,12 +394,16 @@ export class OpenSlugRenderer {
   private readonly wireShaderModule: GPUShaderModule;
   private readonly uniformLayout: GPUBindGroupLayout;
   private readonly textureLayout: GPUBindGroupLayout;
+  private readonly backdropLayout: GPUBindGroupLayout;
   private readonly pipelineLayout: GPUPipelineLayout;
+  private readonly backdropPipelineLayout: GPUPipelineLayout;
   private readonly wirePipelineLayout: GPUPipelineLayout;
 
   private readonly pipelines = new Map<string, GPURenderPipeline>();
-  // Direct 256-entry O(1) cache for default `(this.format, this.linearVertexColor)` pipelines (zero string alloc!)
+  // Direct 256-entry O(1) cache for default `(this.format, this.linearVertexColor, non-backdrop)` pipelines
   private readonly defaultPipelines = new Array<GPURenderPipeline | undefined>(256);
+  private readonly backdropBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
+  private canvasBackdrop: OpenSlugBackdrop | null = null;
   private readonly wirePipelines = new Map<string, GPURenderPipeline>();
   private readonly uniformPool: DynamicUniformPool;
   private readonly transientPool: TransientGeometryPool;
@@ -346,9 +483,25 @@ export class OpenSlugRenderer {
       ],
     });
 
+    this.backdropLayout = device.createBindGroupLayout({
+      label: 'OpenSlug:backdropLayout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+        },
+      ],
+    });
+
     this.pipelineLayout = device.createPipelineLayout({
       label: 'OpenSlug:pipelineLayout',
       bindGroupLayouts: [this.uniformLayout, this.textureLayout],
+    });
+
+    this.backdropPipelineLayout = device.createPipelineLayout({
+      label: 'OpenSlug:backdropPipelineLayout',
+      bindGroupLayouts: [this.uniformLayout, this.textureLayout, this.backdropLayout],
     });
 
     this.wirePipelineLayout = device.createPipelineLayout({
@@ -469,19 +622,35 @@ export class OpenSlugRenderer {
     return { album: gpuAlbum, mesh };
   }
 
+  private getBackdropBindGroup(view: GPUTextureView): GPUBindGroup {
+    let bg = this.backdropBindGroups.get(view);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        label: 'OpenSlug:backdropBG',
+        layout: this.backdropLayout,
+        entries: [{ binding: 0, resource: view }],
+      });
+      this.backdropBindGroups.set(view, bg);
+    }
+    return bg;
+  }
+
   /**
    * Lazily compile and cache a WebGPU render pipeline specialized via WGSL `override` constants
-   * for the exact `(shaderFlags, targetFormat, linearVertexColor)` tuple!
+   * for the exact `(shaderFlags, targetFormat, linearVertexColor, weightMode, hasBackdrop)` tuple!
    */
   private getPipeline(
     shaderFlags: number,
     targetFormat: GPUTextureFormat = this.format,
     linearVertexColor?: boolean,
-    weightMode?: WeightMode
+    weightMode?: WeightMode,
+    hasBackdrop = false
   ): GPURenderPipeline {
     const key = shaderFlags & 0xff;
     const mode = weightMode ?? this.weightMode;
+    const useBackdrop = Boolean(hasBackdrop && mode === 'backdrop' && (key & ShaderFlags.Weight));
     const isDefault =
+      !useBackdrop &&
       targetFormat === this.format &&
       (linearVertexColor === undefined || linearVertexColor === this.linearVertexColor) &&
       mode === this.weightMode;
@@ -495,8 +664,8 @@ export class OpenSlugRenderer {
         : targetFormat === this.format
           ? this.linearVertexColor
           : targetFormat.endsWith('-srgb');
-    const adaptive = mode === 'adaptive';
-    const cacheKey = `${key}|${targetFormat}|${linear ? 1 : 0}|${adaptive ? 1 : 0}`;
+    const adaptive = mode === 'adaptive' || mode === 'backdrop';
+    const cacheKey = `${key}|${targetFormat}|${linear ? 1 : 0}|${adaptive ? 1 : 0}|${useBackdrop ? 1 : 0}`;
     let pipe = this.pipelines.get(cacheKey);
     if (pipe) {
       if (isDefault) this.defaultPipelines[key] = pipe;
@@ -543,8 +712,8 @@ export class OpenSlugRenderer {
     };
 
     pipe = this.device.createRenderPipeline({
-      label: `OpenSlug:pipeline(0x${key.toString(16).padStart(2, '0')},${targetFormat})`,
-      layout: this.pipelineLayout,
+      label: `OpenSlug:pipeline(0x${key.toString(16).padStart(2, '0')},${targetFormat}${useBackdrop ? ',backdrop' : ''})`,
+      layout: useBackdrop ? this.backdropPipelineLayout : this.pipelineLayout,
       vertex: {
         module: this.shaderModule,
         entryPoint: 'vs_main',
@@ -553,7 +722,7 @@ export class OpenSlugRenderer {
       },
       fragment: {
         module: this.shaderModule,
-        entryPoint: 'fs_main',
+        entryPoint: useBackdrop ? 'fs_main_backdrop' : 'fs_main',
         constants,
         targets: [{ format: targetFormat, blend }],
       },
@@ -844,12 +1013,16 @@ export class OpenSlugRenderer {
     const targetFormat = options.format ?? this.format;
     const linearVertexColor = options.linearVertexColor;
     const weightMode = options.weightMode;
+    const resolvedMode = weightMode ?? this.weightMode;
+    const backdrop = options.backdrop;
+    const backdropBg = backdrop && resolvedMode === 'backdrop' ? this.getBackdropBindGroup(backdrop) : null;
     const offsets = this.flushedOffsets;
     const lo = Math.max(0, startIndex);
     const hi = Math.min(this.drawQueue.length, endIndex);
 
     let lastPipe: GPURenderPipeline | null = null;
     let lastTexBg: GPUBindGroup | null = null;
+    let lastBackdropBound = false;
     let lastVb: GPUBuffer | null = null;
     let lastIb: GPUBuffer | null = null;
     let lastScissor: readonly [number, number, number, number] | undefined = undefined;
@@ -862,7 +1035,8 @@ export class OpenSlugRenderer {
 
     for (let i = lo; i < hi; i++) {
       const item = this.drawQueue[i];
-      const pipe = this.getPipeline(item.shaderFlags, targetFormat, linearVertexColor, weightMode);
+      const itemBackdrop = Boolean(backdropBg && (item.shaderFlags & ShaderFlags.Weight));
+      const pipe = this.getPipeline(item.shaderFlags, targetFormat, linearVertexColor, weightMode, itemBackdrop);
       if (resetW === 0) {
         resetW = item.viewportWidth;
         resetH = item.viewportHeight;
@@ -882,12 +1056,17 @@ export class OpenSlugRenderer {
       if (pipe !== lastPipe) {
         pass.setPipeline(pipe);
         lastPipe = pipe;
+        lastBackdropBound = false;
       }
       this.dynOffsetScratch[0] = offsets[i];
       pass.setBindGroup(0, this.uniformPool.bindGroup, this.dynOffsetScratch);
       if (item.textures.bindGroup !== lastTexBg) {
         pass.setBindGroup(1, item.textures.bindGroup);
         lastTexBg = item.textures.bindGroup;
+      }
+      if (itemBackdrop && !lastBackdropBound) {
+        pass.setBindGroup(2, backdropBg!);
+        lastBackdropBound = true;
       }
 
       if (item.kind === 'static') {
@@ -1000,22 +1179,78 @@ export class OpenSlugRenderer {
     clearColor: ColorRGBA = { r: 0.96, g: 0.96, b: 0.97, a: 1 }
   ): OpenSlugFrameStats {
     const tex = context.getCurrentTexture();
-    const view = tex.createView({ format: this.format });
+    const view = this.format !== tex.format ? tex.createView({ format: this.format }) : tex.createView();
     const encoder = this.device.createCommandEncoder({ label: 'OpenSlug:frame' });
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view,
-          clearValue: clearColor,
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-      ],
-    });
-    const stats = this.renderIntoPass(pass);
-    pass.end();
+    this.flushFrame();
+
+    const canBackdrop =
+      this.weightMode === 'backdrop' &&
+      typeof GPUTextureUsage !== 'undefined' &&
+      (tex.usage & GPUTextureUsage.COPY_SRC) !== 0 &&
+      this.drawQueue.some((item) => (item.shaderFlags & ShaderFlags.Weight) !== 0);
+
+    if (!canBackdrop) {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view, clearValue: clearColor, loadOp: 'clear', storeOp: 'store' }],
+      });
+      const stats = this.renderRange(pass, 0, this.drawQueue.length);
+      pass.end();
+      this.device.queue.submit([encoder.finish()]);
+      return stats;
+    }
+
+    if (!this.canvasBackdrop) this.canvasBackdrop = new OpenSlugBackdrop(this.device);
+    const t0 = performance.now();
+    let totalDraws = 0, totalTris = 0, totalVerts = 0;
+    let cleared = false;
+    let i = 0;
+    const n = this.drawQueue.length;
+    while (i < n) {
+      const start = i;
+      const weighted = (this.drawQueue[i].shaderFlags & ShaderFlags.Weight) !== 0;
+      while (i < n && ((this.drawQueue[i].shaderFlags & ShaderFlags.Weight) !== 0) === weighted) i++;
+
+      let backdropView: GPUTextureView | undefined;
+      if (weighted) {
+        if (!cleared) {
+          // Clear first so the backdrop snapshot reflects the actual clearColor.
+          const clrPass = encoder.beginRenderPass({
+            colorAttachments: [{ view, clearValue: clearColor, loadOp: 'clear', storeOp: 'store' }],
+          });
+          clrPass.end();
+          cleared = true;
+        }
+        backdropView = this.canvasBackdrop.copyRegion(encoder, tex, 0, 0, tex.width, tex.height, this.format);
+      }
+
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view,
+            clearValue: cleared ? undefined : clearColor,
+            loadOp: cleared ? 'load' : 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      cleared = true;
+      const s = this.renderRange(pass, start, i, backdropView ? { backdrop: backdropView } : {});
+      pass.end();
+      totalDraws += s.drawCalls;
+      totalTris += s.triangles;
+      totalVerts += s.vertices;
+    }
+
     this.device.queue.submit([encoder.finish()]);
-    return stats;
+    this.lastStats = {
+      drawCalls: totalDraws,
+      triangles: totalTris,
+      vertices: totalVerts,
+      pipelinesCached: this.pipelines.size,
+      cpuSubmitMs: performance.now() - t0,
+      coalescedDraws: this.coalescedDraws,
+    };
+    return this.lastStats;
   }
 
   getStats(): OpenSlugFrameStats {
@@ -1023,6 +1258,8 @@ export class OpenSlugRenderer {
   }
 
   destroy(): void {
+    this.canvasBackdrop?.destroy();
+    this.canvasBackdrop = null;
     this.uniformPool.destroy();
     this.transientPool.destroy();
     this.pipelines.clear();

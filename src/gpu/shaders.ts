@@ -46,6 +46,8 @@ struct SlugUniforms {
 @group(0) @binding(0) var<uniform> params: SlugUniforms;
 @group(1) @binding(0) var curveTexture: texture_2d<f32>;
 @group(1) @binding(1) var bandTexture: texture_2d<u32>;
+// Bound only by fs_main_backdrop pipelines (Group 2 is omitted from standard fs_main pipeline layouts).
+@group(2) @binding(0) var backdropTexture: texture_2d<f32>;
 
 struct VertexInput {
   @location(0) pos: vec4<f32>, // xy = object pos, zw = outward miter dilation normal
@@ -242,6 +244,30 @@ fn apply_adaptive_weight(cov: f32, colorRgb: vec3<f32>) -> f32 {
   let luma = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
   let factor = 1.0 - smoothstep(0.05, 0.40, luma);
   return mix(cov, sqrt(cov), factor);
+}
+
+fn apply_backdrop_weight(cov: f32, colorRgb: vec3<f32>, colorAlpha: f32, bg: vec4<f32>) -> f32 {
+  var fgLin = colorRgb;
+  var bgLin = bg.rgb;
+  if (!LINEAR_VERTEX_COLOR) {
+    fgLin = srgb_to_linear(colorRgb);
+    bgLin = srgb_to_linear(bg.rgb);
+  }
+  let bgA = saturate(bg.a);
+  let bgUnpremul = select(vec3<f32>(0.0), bgLin / max(bgA, 1e-5), bgA > 1e-4);
+  let fgEff = mix(bgUnpremul, fgLin, colorAlpha);
+  let yF = max(dot(fgEff, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+  let yB = max(dot(bgUnpremul, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+  let f = sqrt(yF);
+  let b = sqrt(yB);
+  // Closed-form one-sided perceptual coverage adjustment along the linear RGB blend segment:
+  // dark-on-light (b > f) matches P(Y)=sqrt(Y) perceptual midpoint with bounded slope <= 2 at cov=0;
+  // light-on-dark and isoluminant pairs (f >= b) stay at exact physical coverage cov.
+  let covBackdrop = cov + cov * (1.0 - cov) * max(b - f, 0.0) / (b + f + 1e-5);
+  if (bgA >= 0.999) {
+    return covBackdrop;
+  }
+  return mix(apply_adaptive_weight(cov, colorRgb), covBackdrop, bgA);
 }
 
 fn apply_layer_color(layerData: vec2<u32>, coverage: f32, finalColor: vec4<f32>) -> vec4<f32> {
@@ -552,13 +578,14 @@ fn eval_direct_stroke(
   return calc_coverage(xcov, ycov, xwgt, ywgt, glyphData.w);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-  // Derivatives MUST be evaluated in uniform control flow at entry!
-  let renderCoord = in.texcoord;
-  let emsPerPixel = max(fwidth(renderCoord), vec2<f32>(1e-6));
-  let pixelsPerEm = 1.0 / emsPerPixel;
-
+fn eval_slug_fragment(
+  in: VertexOutput,
+  renderCoord: vec2<f32>,
+  emsPerPixel: vec2<f32>,
+  pixelsPerEm: vec2<f32>,
+  useBackdrop: bool,
+  bg: vec4<f32>
+) -> vec4<f32> {
   // Analytic anti-aliased solid quad fast path (underlines, strikethroughs, highlights)
   if (in.glyph.z == SOLID_QUAD_SENTINEL) {
     let lo = clamp(renderCoord - 0.5 * emsPerPixel, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -566,7 +593,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let aa = (hi - lo) * pixelsPerEm;
     var cov = aa.x * aa.y;
     if (ENABLE_WEIGHT) {
-      if (ADAPTIVE_WEIGHT) {
+      if (useBackdrop) {
+        cov = apply_backdrop_weight(cov, in.color.rgb, in.color.a, bg);
+      } else if (ADAPTIVE_WEIGHT) {
         cov = apply_adaptive_weight(cov, in.color.rgb);
       } else {
         cov = sqrt(cov);
@@ -642,8 +671,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
   }
 
-  if (ENABLE_WEIGHT && ADAPTIVE_WEIGHT && !ENABLE_MULTICOLOR) {
-    color.a = apply_adaptive_weight(color.a, color.rgb);
+  if (ENABLE_WEIGHT && !ENABLE_MULTICOLOR) {
+    if (useBackdrop) {
+      color.a = apply_backdrop_weight(color.a, color.rgb, gradAlpha * in.color.a, bg);
+    } else if (ADAPTIVE_WEIGHT) {
+      color.a = apply_adaptive_weight(color.a, color.rgb);
+    }
   }
   color.a *= gradAlpha;
 
@@ -655,6 +688,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(color.rgb * (1.0 - color.a), finalAlpha);
   }
   return vec4<f32>(color.rgb, finalAlpha);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+  // Derivatives MUST be evaluated in uniform control flow at entry!
+  let renderCoord = in.texcoord;
+  let emsPerPixel = max(fwidth(renderCoord), vec2<f32>(1e-6));
+  let pixelsPerEm = 1.0 / emsPerPixel;
+  return eval_slug_fragment(in, renderCoord, emsPerPixel, pixelsPerEm, false, vec4<f32>(0.0));
+}
+
+@fragment
+fn fs_main_backdrop(in: VertexOutput) -> @location(0) vec4<f32> {
+  // Derivatives MUST be evaluated in uniform control flow at entry!
+  let renderCoord = in.texcoord;
+  let emsPerPixel = max(fwidth(renderCoord), vec2<f32>(1e-6));
+  let pixelsPerEm = 1.0 / emsPerPixel;
+  let dims = vec2<i32>(textureDimensions(backdropTexture, 0));
+  let coord = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+  let bg = textureLoad(backdropTexture, coord, 0);
+  return eval_slug_fragment(in, renderCoord, emsPerPixel, pixelsPerEm, true, bg);
 }
 `;
 

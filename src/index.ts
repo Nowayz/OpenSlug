@@ -129,6 +129,7 @@ export {
 } from './gpu/resources';
 export {
   OpenSlugRenderer,
+  OpenSlugBackdrop,
   OpenSlugTextObject,
   configureSlugCanvas,
   resolveSRGBFormat,
