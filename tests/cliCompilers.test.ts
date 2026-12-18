@@ -10,10 +10,18 @@ import {
   compileSvgToSlug,
   compressSlugBlock,
   decompressSlugBlock,
+  encodeSlugAlbum,
   layoutText,
+  makeEllipseContour,
+  OpenSlugVectorBuilder,
   parseSlugAlbum,
   parseSlugFont,
+  parseSvgDocument,
+  parseSVGPath,
+  resolveSvgGradientToNorm,
   ShaderFlags,
+  SLUG_VERTEX_WORDS,
+  strokeContours,
 } from '../src/index';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -189,6 +197,184 @@ describe('openslug-icon SVG -> .slug v7.6 Compiler', () => {
     expect(mesh.vertexCount).toBeGreaterThan(1000);
     expect(mesh.indexCount).toBeGreaterThan(2000);
     expect(mesh.shaderFlags & ShaderFlags.Stroke).not.toBe(0);
+  });
+
+  it('never emits fills for <line> or single-segment open paths and implicitly closes open <polyline> fills', () => {
+    const lineSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <line x1="10" y1="20" x2="80" y2="55" stroke="#221d17" stroke-width="2" stroke-linecap="round"/>
+      <line x1="20" y1="80" x2="70" y2="30" fill="#ff0000" stroke="#221d17" stroke-width="2"/>
+      <path d="M 15 15 L 85 45" stroke="#221d17" stroke-width="2"/>
+    </svg>`;
+    const lineRes = compileSvgToSlug(lineSvg, { pictureMode: true });
+    expect(lineRes.stats.shapeCount).toBe(0);
+    expect(lineRes.album.pictures[0].meshes.length).toBe(3);
+    expect(lineRes.album.pictures[0].elements.every((e) => e.shapeIndex < 0)).toBe(true);
+
+    // Icon mode should also skip non-fillable <line> elements
+    const iconLineRes = compileSvgToSlug(lineSvg, { pictureMode: false });
+    expect(iconLineRes.stats.shapeCount).toBe(0);
+
+    // Open <polyline> with fill implicitly closes for fill (3 edges) while remaining open for stroke
+    const polySvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <polyline points="10,10 90,10 90,90" fill="#336699" stroke="#111111" stroke-width="2"/>
+    </svg>`;
+    const polyRes = compileSvgToSlug(polySvg, { pictureMode: true });
+    expect(polyRes.stats.shapeCount).toBe(1);
+    expect(polyRes.album.pictures[0].meshes.length).toBe(1);
+    expect(polyRes.album.pictures[0].elements.length).toBe(2);
+    // Linear fast path packs 3 segment texels + 1 closing endpoint texel = 4 curve texels for the closed triangle fill
+    const sh = polyRes.album.shapes[0];
+    expect(sh.bandCountX).toBeGreaterThanOrEqual(1);
+    expect(sh.bandCountY).toBeGreaterThanOrEqual(1);
+    const hLoc = sh.bandLocY * polyRes.album.textures.bandWidth + sh.bandLocX;
+    // Closed triangle has 2 non-horizontal edges (vertical + closing diagonal) crossing horizontal rays
+    expect(polyRes.album.textures.bandData[hLoc * 2]).toBe(2);
+
+    // OpenSlugVectorBuilder.fillSVGPath also implicitly closes open subpaths and skips single lines
+    const vb = new OpenSlugVectorBuilder();
+    vb.fillSVGPath('M 0 0 L 20 10');
+    expect(vb.build().shapes.length).toBe(0);
+    vb.fillSVGPath('M 0 0 L 20 0 L 20 20');
+    expect(vb.build().shapes.length).toBe(1);
+  });
+
+  it('preserves exact stroke alpha without squaring (no double-alpha) and supports gradient strokes', () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <linearGradient id="sg" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="20%" stop-color="#ff0000" stop-opacity="50%"/>
+          <stop offset="80%" stop-color="#0000ff" stop-opacity="100%"/>
+        </linearGradient>
+      </defs>
+      <line x1="10" y1="20" x2="90" y2="20" stroke="#ff0000" stroke-width="4" stroke-opacity="50%"/>
+      <path d="M 10 60 L 90 60" fill="none" stroke="url(#sg)" stroke-width="6"/>
+    </svg>`;
+    const res = compileSvgToSlug(svg, { pictureMode: true });
+    // Element 0: direct-stroke <line> (alpha must be 0.5, NOT 0.25!)
+    // Element 1: gradient-stroked <path> (tessellated into filled gradient shape)
+    expect(res.album.pictures[0].meshes.length).toBe(1);
+    expect(res.stats.shapeCount).toBe(1);
+    expect(res.album.requiredShaderFlags & ShaderFlags.Stroke).not.toBe(0);
+    expect(res.album.requiredShaderFlags & ShaderFlags.Gradient).not.toBe(0);
+
+    const mesh = buildAlbumMesh(res.album, { pictureIndex: 0 });
+    const u32 = new Uint32Array(mesh.vertices);
+    // First vertex belongs to the direct-stroke line; its packed RGBA alpha byte must be ~128 (0.5 * 255)
+    const packedColor = u32[16];
+    const alphaByte = packedColor >>> 24;
+    expect(alphaByte).toBeGreaterThanOrEqual(127);
+    expect(alphaByte).toBeLessThanOrEqual(128);
+    // Applying buildAlbumMesh({ opacity: 0.5 }) should halve it to ~64 (0.25 * 255)
+    const halfMesh = buildAlbumMesh(res.album, { pictureIndex: 0, opacity: 0.5 });
+    const halfAlpha = new Uint32Array(halfMesh.vertices)[16] >>> 24;
+    expect(halfAlpha).toBeGreaterThanOrEqual(63);
+    expect(halfAlpha).toBeLessThanOrEqual(64);
+    expect(SLUG_VERTEX_WORDS).toBe(17);
+  });
+
+  it('parses SVG-spec compact arc flags, exact arc endpoints, namespaced tags, currentColor, hsl(), symbols, and gradient href inheritance', () => {
+    // 1. Compact SVGO-style arc flags with zero whitespace between flags and coordinates
+    const arcParsed = parseSVGPath('M10 20A10 10 0 0120 30a5 5 0 10-5 5a5 5 0 01.5.5');
+    expect(arcParsed.contours.length).toBe(1);
+    const curves = arcParsed.contours[0].curves;
+    expect(curves.length).toBeGreaterThanOrEqual(3);
+    for (const q of curves) {
+      expect(Number.isFinite(q.x1) && Number.isFinite(q.y1)).toBe(true);
+      expect(Number.isFinite(q.x2) && Number.isFinite(q.y2)).toBe(true);
+      expect(Number.isFinite(q.x3) && Number.isFinite(q.y3)).toBe(true);
+    }
+    // Exact endpoint continuity across chained arcs (required for curve texel endpoint sharing)
+    expect(curves[0].x1).toBe(10);
+    expect(curves[0].y1).toBe(20);
+    for (let i = 1; i < curves.length; i++) {
+      expect(curves[i].x1).toBe(curves[i - 1].x3);
+      expect(curves[i].y1).toBe(curves[i - 1].y3);
+    }
+    expect(curves[curves.length - 1].x3).toBeCloseTo(15.5, 6);
+    expect(curves[curves.length - 1].y3).toBeCloseTo(35.5, 6);
+
+    // 2. Closed strokeContours() must not collapse a seam vertex onto the center of a circle
+    const circ = makeEllipseContour(50, 50, 20);
+    const strokedCirc = strokeContours([circ], [true], { width: 4 });
+    expect(strokedCirc.length).toBe(2);
+    for (const c of strokedCirc) {
+      for (const q of c.curves) {
+        const d1 = Math.hypot(q.x1 - 50, q.y1 - 50);
+        const d3 = Math.hypot(q.x3 - 50, q.y3 - 50);
+        expect(d1).toBeGreaterThan(17.5);
+        expect(d3).toBeGreaterThan(17.5);
+      }
+    }
+
+    // 3. Namespaced </svg:g>, <symbol> + <use>, <script> ignore, currentColor, hsl(), percentage opacity, compact translate(10-20), gradient href + offsets
+    const specSvg = `<svg:svg xmlns:svg="http://www.w3.org/2000/svg" viewBox="0 0 100 100" color="hsl(120, 100%, 50%)">
+      <svg:script>const x = 1 < 2;</svg:script>
+      <svg:defs>
+        <svg:linearGradient id="baseG" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="0">
+          <svg:stop offset="20%" stop-color="rgba(255 0 0 / 50%)"/>
+          <svg:stop offset="80%" stop-color="#0000ff"/>
+        </svg:linearGradient>
+        <svg:linearGradient id="childG" href="#baseG"/>
+        <svg:symbol id="badge">
+          <svg:rect x="0" y="0" width="10" height="10" fill="currentColor"/>
+        </svg:symbol>
+      </svg:defs>
+      <svg:g transform="translate(10-20)" opacity="50%">
+        <svg:rect x="0" y="20" width="20" height="20" fill="currentColor"/>
+      </svg:g>
+      <svg:rect x="30" y="10" width="40" height="40" fill="url(#childG)" fill-opacity="80%"/>
+      <svg:use href="#badge" x="70" y="70"/>
+    </svg:svg>`;
+    const doc = parseSvgDocument(specSvg);
+    // 3 drawn geometries: translated rect, gradient rect (NOT affected by </svg:g>!), and <use> of <symbol> (symbol itself not drawn directly)
+    expect(doc.geometries.length).toBe(3);
+
+    // First rect: translate(10, -20), color=hsl(120,100%,50%)=green, opacity=50%
+    expect(doc.geometries[0].worldTransform.tx).toBe(10);
+    expect(doc.geometries[0].worldTransform.ty).toBe(-20);
+    expect(doc.geometries[0].fill?.color.g).toBeCloseTo(1, 5);
+    expect(doc.geometries[0].fill?.color.r).toBeCloseTo(0, 5);
+    expect(doc.geometries[0].fill?.color.a).toBeCloseTo(0.5, 5);
+
+    // Second rect: </svg:g> properly popped, so transform is identity and opacity is NOT 0.5*0.8!
+    expect(doc.geometries[1].worldTransform.tx).toBe(0);
+    expect(doc.geometries[1].fill?.color.a).toBeCloseTo(0.8, 5);
+    const childGrad = doc.geometries[1].fill?.gradient;
+    expect(childGrad?.objectBoundingBox).toBe(false); // inherited userSpaceOnUse from #baseG!
+    expect(childGrad?.x2).toBe(100);
+    expect(childGrad?.stops[0].color.a).toBeCloseTo(0.5, 5); // rgba(255 0 0 / 50%)
+    // 2-stop offset remapping [20%, 80%] over x=[0..100] -> x0=20, x1=80
+    const resolved = resolveSvgGradientToNorm(childGrad!, doc.geometries[1].localBounds, doc.geometries[1].worldTransform, 1, 0, 0);
+    expect(resolved.x0).toBeCloseTo(20, 5);
+    expect(resolved.x1).toBeCloseTo(80, 5);
+
+    // Third geometry: <use href="#badge" x="70" y="70"/>
+    expect(doc.geometries[2].worldTransform.tx).toBe(70);
+    expect(doc.geometries[2].worldTransform.ty).toBe(70);
+    expect(doc.geometries[2].fill?.color.g).toBeCloseTo(1, 5);
+  });
+
+  it('guards encodeSlugAlbum against uint16 mesh index overflow instead of silently truncating', () => {
+    const dummyVert = { x: 0, y: 0, nx: 0, ny: 0, u: 0, v: 0, glyphLoc: 0, bandMaxFlags: 0, invScale: 1, r: 1, g: 1, b: 1, a: 1 };
+    const overflowAlbum = {
+      kind: 'album' as const,
+      version: 0x0760,
+      textures: {
+        curveFormat: 'rgba16float' as const,
+        curveWidth: 1,
+        curveHeight: 1,
+        curveData: new Uint16Array(4),
+        bandWidth: 1,
+        bandHeight: 1,
+        bandData: new Uint16Array(2),
+      },
+      shapes: [],
+      pictures: [],
+      meshVertices: new Array(65536).fill(dummyVert),
+      meshIndices: new Uint32Array([0, 1, 65535]),
+      requiredShaderFlags: 0,
+    };
+    expect(() => encodeSlugAlbum(overflowAlbum)).toThrow(RangeError);
   });
 });
 

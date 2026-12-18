@@ -31,6 +31,7 @@ import { SlugTextureAtlasBuilder, type MulticolorLayerInput } from '../core/band
 import { multiplyAffine2D, quadAxisBounds } from '../core/math';
 import { compileDirectStrokeMesh } from './directStroke';
 import { parseSvgDocument, resolveSvgGradientToNorm } from './svgDocument';
+import { closeContoursForFill, strokeContours } from './svgPath';
 import { encodeSlugAlbum } from './slugWriter';
 import { parseSlugAlbum } from './slugParser';
 
@@ -185,71 +186,126 @@ export function compileSvgToSlug(
 
         // 1. Fill element (`shapeIndex >= 0`)
         if (geom.fill) {
-          const gradSpec = geom.fill.gradient
-            ? resolveSvgGradientToNorm(
-                geom.fill.gradient,
-                geom.localBounds,
-                worldMat,
-                invScale,
-                offX,
-                offY
-              )
-            : undefined;
-          const shape = atlas.addShape(normContours, {
-            evenOdd: geom.fill.evenOdd,
-            gradient: gradSpec,
-            maxBands,
-            tightPolygon: polyVertexCount > 0,
-            polyVertexCount,
-            polyEdgeFactor,
-            dedupCurves: false, // slugicon.exe does intra-shape endpoint sharing, no cross-shape dedup
-          });
-          if (shape.bandCountX > 0 && shape.bandCountY > 0) {
-            const shapeIdx = shapes.length;
-            shapes.push(shape);
-            elements.push({
-              shapeIndex: shapeIdx,
-              color: geom.fill.color,
-              transform: elemTransform,
+          const fillContours = closeContoursForFill(normContours);
+          if (fillContours.length > 0) {
+            const gradSpec = geom.fill.gradient
+              ? resolveSvgGradientToNorm(
+                  geom.fill.gradient,
+                  geom.localBounds,
+                  worldMat,
+                  invScale,
+                  offX,
+                  offY
+                )
+              : undefined;
+            const shape = atlas.addShape(fillContours, {
+              evenOdd: geom.fill.evenOdd,
+              gradient: gradSpec,
+              maxBands,
+              tightPolygon: polyVertexCount > 0,
+              polyVertexCount,
+              polyEdgeFactor,
+              dedupCurves: false, // slugicon.exe does intra-shape endpoint sharing, no cross-shape dedup
             });
+            if (shape.bandCountX > 0 && shape.bandCountY > 0) {
+              const shapeIdx = shapes.length;
+              shapes.push(shape);
+              elements.push({
+                shapeIndex: shapeIdx,
+                color: geom.fill.color,
+                transform: elemTransform,
+              });
+            }
           }
         }
 
-        // 2. Direct-stroke ribbon mesh element (`shapeIndex = ~meshIdx < 0`)
+        // 2. Stroke element (gradient stroke -> filled outline shape; solid stroke -> direct-stroke ribbon mesh)
         if (geom.stroke) {
           // Account for average world transform scale on stroke width & dash lengths
           const worldScale = 0.5 * (
             Math.hypot(worldMat.m00, worldMat.m10) +
             Math.hypot(worldMat.m01, worldMat.m11)
           );
-          const normStrokeWidth = geom.stroke.width * worldScale * invScale;
-          const normDash = geom.stroke.dashArray?.map((d) => d * worldScale * invScale);
-          const normDashOffset = geom.stroke.dashOffset * worldScale * invScale;
 
-          const meshRec = compileDirectStrokeMesh(
-            atlas,
-            normContours,
-            geom.closedFlags,
-            {
-              width: normStrokeWidth,
+          if (geom.stroke.gradient) {
+            const strokedWorld = strokeContours(worldContours, geom.closedFlags, {
+              width: geom.stroke.width * worldScale,
               cap: geom.stroke.cap,
               join: geom.stroke.join,
               miterLimit: geom.stroke.miterLimit,
-              dashArray: normDash,
-              dashOffset: normDashOffset,
-            },
-            geom.stroke.color,
-            allMeshVertices,
-            allMeshIndices
-          );
-          if (meshRec) {
-            const meshIdx = picMeshes.length;
-            picMeshes.push(meshRec);
-            elements.push({
-              shapeIndex: ~meshIdx,
-              color: geom.stroke.color,
-              transform: elemTransform,
+              dashArray: geom.stroke.dashArray?.map((d) => d * worldScale),
+              dashOffset: geom.stroke.dashOffset * worldScale,
             });
+            const swb = exactContoursBounds(strokedWorld);
+            const sExtent = Math.max(swb.maxX - swb.minX, swb.maxY - swb.minY);
+            if (strokedWorld.length > 0 && sExtent > 1e-7) {
+              if (swb.minX < contentMinX) contentMinX = swb.minX;
+              if (swb.minY < contentMinY) contentMinY = swb.minY;
+              if (swb.maxX > contentMaxX) contentMaxX = swb.maxX;
+              if (swb.maxY > contentMaxY) contentMaxY = swb.maxY;
+
+              const sInvScale = 1 / sExtent;
+              const sOffX = -swb.minX * sInvScale;
+              const sOffY = -swb.minY * sInvScale;
+              const sNorm = normalizeContours(strokedWorld, sInvScale, sOffX, sOffY);
+              const sGradSpec = resolveSvgGradientToNorm(
+                geom.stroke.gradient,
+                geom.localBounds,
+                worldMat,
+                sInvScale,
+                sOffX,
+                sOffY
+              );
+              const shape = atlas.addShape(sNorm, {
+                gradient: sGradSpec,
+                maxBands,
+                tightPolygon: polyVertexCount > 0,
+                polyVertexCount,
+                polyEdgeFactor,
+                dedupCurves: false,
+              });
+              if (shape.bandCountX > 0 && shape.bandCountY > 0) {
+                const shapeIdx = shapes.length;
+                shapes.push(shape);
+                elements.push({
+                  shapeIndex: shapeIdx,
+                  color: geom.stroke.color,
+                  transform: { m00: sExtent, m01: 0, m10: 0, m11: sExtent, tx: swb.minX, ty: swb.minY },
+                });
+              }
+            }
+          } else {
+            const normStrokeWidth = geom.stroke.width * worldScale * invScale;
+            const normDash = geom.stroke.dashArray?.map((d) => d * worldScale * invScale);
+            const normDashOffset = geom.stroke.dashOffset * worldScale * invScale;
+
+            const meshRec = compileDirectStrokeMesh(
+              atlas,
+              normContours,
+              geom.closedFlags,
+              {
+                width: normStrokeWidth,
+                cap: geom.stroke.cap,
+                join: geom.stroke.join,
+                miterLimit: geom.stroke.miterLimit,
+                dashArray: normDash,
+                dashOffset: normDashOffset,
+              },
+              geom.stroke.color,
+              allMeshVertices,
+              allMeshIndices
+            );
+            if (meshRec) {
+              const meshIdx = picMeshes.length;
+              picMeshes.push(meshRec);
+              elements.push({
+                shapeIndex: ~meshIdx,
+                // Vertex colors already carry `geom.stroke.color` (including alpha);
+                // keep element alpha = 1 so `addAlbumMeshRecord` (`mv.a * tintA`) does not square opacity!
+                color: { r: 1, g: 1, b: 1, a: 1 },
+                transform: elemTransform,
+              });
+            }
           }
         }
       }
@@ -284,7 +340,8 @@ export function compileSvgToSlug(
       for (const geom of doc.geometries) {
         if (!geom.fill) continue;
         const worldMat = multiplyAffine2D(flipMat, geom.worldTransform);
-        const worldContours = transformContours(geom.contours, worldMat);
+        const worldContours = closeContoursForFill(transformContours(geom.contours, worldMat));
+        if (worldContours.length === 0) continue;
         const wb = exactContoursBounds(worldContours);
         if (!(wb.maxX > wb.minX || wb.maxY > wb.minY)) continue;
 
@@ -358,7 +415,10 @@ export function compileSvgToSlug(
     shapes,
     pictures,
     meshVertices: allMeshVertices,
-    meshIndices: new Uint16Array(allMeshIndices),
+    meshIndices:
+      allMeshVertices.length <= 0xffff
+        ? new Uint16Array(allMeshIndices)
+        : new Uint32Array(allMeshIndices),
     requiredShaderFlags: 0,
   };
 

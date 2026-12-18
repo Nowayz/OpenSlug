@@ -129,11 +129,12 @@ function svgArcToQuadratic(
     };
   };
 
+  let prevPt: Vec2 = { x: x1, y: y1 };
   for (let i = 0; i < segments; i++) {
     const a0 = theta1 + i * step;
     const a1 = a0 + step;
-    const p0 = mapPt(a0);
-    const p2 = mapPt(a1);
+    const p0 = prevPt;
+    const p2 = i === segments - 1 ? { x: x2, y: y2 } : mapPt(a1);
     const tx0 = -rx * Math.sin(a0);
     const ty0 = ry * Math.cos(a0);
     const cLocalX = rx * Math.cos(a0) + tanHalf * tx0;
@@ -141,6 +142,7 @@ function svgArcToQuadratic(
     const c1x = cx + cosPhi * cLocalX - sinPhi * cLocalY;
     const c1y = cy + sinPhi * cLocalX + cosPhi * cLocalY;
     out.push({ x1: p0.x, y1: p0.y, x2: c1x, y2: c1y, x3: p2.x, y3: p2.y });
+    prevPt = p2;
   }
 }
 
@@ -150,18 +152,63 @@ export interface ParsedSVGPath {
 }
 
 /**
+ * Prepare contours for a filled Slug shape: per SVG spec, every open subpath is implicitly
+ * closed with a straight line segment back to its start point during fill (while strokes stay
+ * open), and degenerate single-line open subpaths enclose zero area and are omitted.
+ */
+export function closeContoursForFill(contours: Contour[]): Contour[] {
+  const out: Contour[] = [];
+  for (const c of contours) {
+    const curves = c.curves;
+    if (curves.length === 0) continue;
+    const first = curves[0];
+    const last = curves[curves.length - 1];
+    const dx = last.x3 - first.x1;
+    const dy = last.y3 - first.y1;
+    if (dx * dx + dy * dy <= 1e-10) {
+      out.push(c);
+      continue;
+    }
+    if (curves.length === 1) {
+      const q = first;
+      const cross = Math.abs((q.x2 - q.x1) * (q.y3 - q.y1) - (q.y2 - q.y1) * (q.x3 - q.x1));
+      const chordLen = Math.hypot(q.x3 - q.x1, q.y3 - q.y1);
+      if (q.isLine || cross <= 1e-6 * Math.max(chordLen, 1)) {
+        continue;
+      }
+    }
+    out.push({
+      curves: [
+        ...curves,
+        {
+          x1: last.x3,
+          y1: last.y3,
+          x2: first.x1,
+          y2: first.y1,
+          x3: first.x1,
+          y3: first.y1,
+          isLine: true,
+        },
+      ],
+    });
+  }
+  return out;
+}
+
+/**
  * Parse a standard SVG path `d` attribute string into quadratic Bézier contours.
- * Supports all SVG commands: M/m, L/l, H/h, V/v, C/c, S/s, Q/q, T/t, A/a, Z/z.
+ * Supports all SVG commands: M/m, L/l, H/h, V/v, C/c, S/s, Q/q, T/t, A/a, Z/z,
+ * including SVG-spec compact arc flags (`A10 10 0 0120 30`, `a5 5 0 10-5 5`).
  */
 export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024): ParsedSVGPath {
-  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
-  if (!tokens) return { contours: [], closedFlags: [] };
+  const len = d.length;
+  if (len === 0) return { contours: [], closedFlags: [] };
 
   const contours: Contour[] = [];
   const closedFlags: boolean[] = [];
   let current: QuadraticCurve[] = [];
 
-  let i = 0;
+  let pos = 0;
   let cmd = '';
   let cx = 0, cy = 0;
   let sx = 0, sy = 0;
@@ -169,11 +216,65 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
   let lastCmd = '';
 
   const fy = (y: number) => (flipY ? -y : y);
-  const nextNum = () => parseFloat(tokens[i++]);
-  const isCmdToken = (tok: string): boolean => {
-    if (tok.length !== 1) return false;
-    const cc = tok.charCodeAt(0);
-    return (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122);
+
+  const skipSep = () => {
+    while (pos < len) {
+      const ch = d.charCodeAt(pos);
+      if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 44) pos++;
+      else break;
+    }
+  };
+
+  const isAsciiLetter = (ch: number): boolean =>
+    (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+
+  const hasNumber = (): boolean => {
+    skipSep();
+    if (pos >= len) return false;
+    const ch = d.charCodeAt(pos);
+    return (ch >= 48 && ch <= 57) || ch === 43 || ch === 45 || ch === 46;
+  };
+
+  const readNumber = (): number => {
+    skipSep();
+    const start = pos;
+    if (pos < len && (d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45)) pos++;
+    let hasDigits = false;
+    while (pos < len && d.charCodeAt(pos) >= 48 && d.charCodeAt(pos) <= 57) {
+      pos++;
+      hasDigits = true;
+    }
+    if (pos < len && d.charCodeAt(pos) === 46) {
+      pos++;
+      while (pos < len && d.charCodeAt(pos) >= 48 && d.charCodeAt(pos) <= 57) {
+        pos++;
+        hasDigits = true;
+      }
+    }
+    if (!hasDigits) return NaN;
+    if (pos < len && (d.charCodeAt(pos) === 101 || d.charCodeAt(pos) === 69)) {
+      const expSave = pos;
+      pos++;
+      if (pos < len && (d.charCodeAt(pos) === 43 || d.charCodeAt(pos) === 45)) pos++;
+      let hasExpDigits = false;
+      while (pos < len && d.charCodeAt(pos) >= 48 && d.charCodeAt(pos) <= 57) {
+        pos++;
+        hasExpDigits = true;
+      }
+      if (!hasExpDigits) pos = expSave;
+    }
+    return parseFloat(d.slice(start, pos));
+  };
+
+  const readFlag = (): number => {
+    skipSep();
+    if (pos >= len) return NaN;
+    const ch = d.charCodeAt(pos);
+    if (ch === 48 || ch === 49) {
+      pos++;
+      return ch - 48;
+    }
+    return NaN;
   };
 
   const flushSubpath = (closed: boolean) => {
@@ -184,20 +285,27 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
     }
   };
 
-  while (i < tokens.length) {
-    if (isCmdToken(tokens[i])) {
-      cmd = tokens[i++];
-    } else if (!cmd) {
+  while (pos < len) {
+    skipSep();
+    if (pos >= len) break;
+
+    const ch = d.charCodeAt(pos);
+    if (isAsciiLetter(ch)) {
+      cmd = d[pos++];
+    } else if (!cmd || !hasNumber()) {
       break;
     }
 
     switch (cmd) {
       case 'M':
       case 'm': {
+        const nx = readNumber();
+        const ny = readNumber();
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) { pos = len; break; }
         flushSubpath(false);
         const rel = cmd === 'm';
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const x = nx + (rel ? cx : 0);
+        const y = ny + (rel ? cy : 0);
         cx = sx = x;
         cy = sy = y;
         lastCtrlX = cx;
@@ -208,9 +316,12 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       }
       case 'L':
       case 'l': {
+        const nx = readNumber();
+        const ny = readNumber();
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) { pos = len; break; }
         const rel = cmd === 'l';
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const x = nx + (rel ? cx : 0);
+        const y = ny + (rel ? cy : 0);
         current.push({ x1: cx, y1: fy(cy), x2: x, y2: fy(y), x3: x, y3: fy(y), isLine: true });
         cx = x;
         cy = y;
@@ -221,7 +332,9 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       }
       case 'H':
       case 'h': {
-        const x = nextNum() + (cmd === 'h' ? cx : 0);
+        const nx = readNumber();
+        if (!Number.isFinite(nx)) { pos = len; break; }
+        const x = nx + (cmd === 'h' ? cx : 0);
         current.push({ x1: cx, y1: fy(cy), x2: x, y2: fy(cy), x3: x, y3: fy(cy), isLine: true });
         cx = x;
         lastCtrlX = cx;
@@ -231,7 +344,9 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       }
       case 'V':
       case 'v': {
-        const y = nextNum() + (cmd === 'v' ? cy : 0);
+        const ny = readNumber();
+        if (!Number.isFinite(ny)) { pos = len; break; }
+        const y = ny + (cmd === 'v' ? cy : 0);
         current.push({ x1: cx, y1: fy(cy), x2: cx, y2: fy(y), x3: cx, y3: fy(y), isLine: true });
         cy = y;
         lastCtrlX = cx;
@@ -242,10 +357,14 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       case 'Q':
       case 'q': {
         const rel = cmd === 'q';
-        const qx = nextNum() + (rel ? cx : 0);
-        const qy = nextNum() + (rel ? cy : 0);
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const nqx = readNumber(), nqy = readNumber(), nx = readNumber(), ny = readNumber();
+        if (!Number.isFinite(nqx) || !Number.isFinite(nqy) || !Number.isFinite(nx) || !Number.isFinite(ny)) {
+          pos = len; break;
+        }
+        const qx = nqx + (rel ? cx : 0);
+        const qy = nqy + (rel ? cy : 0);
+        const x = nx + (rel ? cx : 0);
+        const y = ny + (rel ? cy : 0);
         current.push({ x1: cx, y1: fy(cy), x2: qx, y2: fy(qy), x3: x, y3: fy(y) });
         lastCtrlX = qx;
         lastCtrlY = qy;
@@ -257,11 +376,13 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       case 'T':
       case 't': {
         const rel = cmd === 't';
+        const nx = readNumber(), ny = readNumber();
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) { pos = len; break; }
         const isPrevQ = lastCmd === 'Q' || lastCmd === 'q' || lastCmd === 'T' || lastCmd === 't';
         const qx = isPrevQ ? 2 * cx - lastCtrlX : cx;
         const qy = isPrevQ ? 2 * cy - lastCtrlY : cy;
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const x = nx + (rel ? cx : 0);
+        const y = ny + (rel ? cy : 0);
         current.push({ x1: cx, y1: fy(cy), x2: qx, y2: fy(qy), x3: x, y3: fy(y) });
         lastCtrlX = qx;
         lastCtrlY = qy;
@@ -273,12 +394,16 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       case 'C':
       case 'c': {
         const rel = cmd === 'c';
-        const x1 = nextNum() + (rel ? cx : 0);
-        const y1 = nextNum() + (rel ? cy : 0);
-        const x2 = nextNum() + (rel ? cx : 0);
-        const y2 = nextNum() + (rel ? cy : 0);
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const n1 = readNumber(), n2 = readNumber(), n3 = readNumber(), n4 = readNumber(), n5 = readNumber(), n6 = readNumber();
+        if (!Number.isFinite(n1) || !Number.isFinite(n2) || !Number.isFinite(n3) || !Number.isFinite(n4) || !Number.isFinite(n5) || !Number.isFinite(n6)) {
+          pos = len; break;
+        }
+        const x1 = n1 + (rel ? cx : 0);
+        const y1 = n2 + (rel ? cy : 0);
+        const x2 = n3 + (rel ? cx : 0);
+        const y2 = n4 + (rel ? cy : 0);
+        const x = n5 + (rel ? cx : 0);
+        const y = n6 + (rel ? cy : 0);
         cubicToQuadratic(cx, fy(cy), x1, fy(y1), x2, fy(y2), x, fy(y), cubicTolerance, current);
         lastCtrlX = x2;
         lastCtrlY = y2;
@@ -290,13 +415,17 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       case 'S':
       case 's': {
         const rel = cmd === 's';
+        const n3 = readNumber(), n4 = readNumber(), n5 = readNumber(), n6 = readNumber();
+        if (!Number.isFinite(n3) || !Number.isFinite(n4) || !Number.isFinite(n5) || !Number.isFinite(n6)) {
+          pos = len; break;
+        }
         const isPrevC = lastCmd === 'C' || lastCmd === 'c' || lastCmd === 'S' || lastCmd === 's';
         const x1 = isPrevC ? 2 * cx - lastCtrlX : cx;
         const y1 = isPrevC ? 2 * cy - lastCtrlY : cy;
-        const x2 = nextNum() + (rel ? cx : 0);
-        const y2 = nextNum() + (rel ? cy : 0);
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const x2 = n3 + (rel ? cx : 0);
+        const y2 = n4 + (rel ? cy : 0);
+        const x = n5 + (rel ? cx : 0);
+        const y = n6 + (rel ? cy : 0);
         cubicToQuadratic(cx, fy(cy), x1, fy(y1), x2, fy(y2), x, fy(y), cubicTolerance, current);
         lastCtrlX = x2;
         lastCtrlY = y2;
@@ -308,13 +437,22 @@ export function parseSVGPath(d: string, flipY = false, cubicTolerance = 1 / 1024
       case 'A':
       case 'a': {
         const rel = cmd === 'a';
-        const rx = nextNum();
-        const ry = nextNum();
-        const rot = nextNum();
-        const largeArc = nextNum();
-        const sweep = nextNum();
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
+        const rx = readNumber();
+        const ry = readNumber();
+        const rot = readNumber();
+        const largeArc = readFlag();
+        const sweep = readFlag();
+        const nx = readNumber();
+        const ny = readNumber();
+        if (
+          !Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rot) ||
+          !Number.isFinite(largeArc) || !Number.isFinite(sweep) ||
+          !Number.isFinite(nx) || !Number.isFinite(ny)
+        ) {
+          pos = len; break;
+        }
+        const x = nx + (rel ? cx : 0);
+        const y = ny + (rel ? cy : 0);
         svgArcToQuadratic(
           cx, fy(cy), rx, ry, flipY ? -rot : rot, largeArc, flipY ? 1 - sweep : sweep, x, fy(y), current
         );
@@ -550,7 +688,15 @@ function appendArcCurves(
  * Convert a single open or closed polyline into filled Slug quadratic Bézier contours
  * with exact caps (`flat`, `square`, `round`, `triangle`) and joins (`miter`, `bevel`, `round`).
  */
-function strokePolylineToContours(pts: Vec2[], closed: boolean, style: StrokeStyle): Contour[] {
+function strokePolylineToContours(ptsIn: Vec2[], closed: boolean, style: StrokeStyle): Contour[] {
+  let pts = ptsIn;
+  if (closed && pts.length > 2) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(last.x - first.x, last.y - first.y) <= 1e-5) {
+      pts = pts.slice(0, -1);
+    }
+  }
   if (pts.length < 2) return [];
   const halfW = style.width * 0.5;
   if (halfW <= EPS) return [];
@@ -745,7 +891,7 @@ export function strokeContours(
   style: StrokeStyle
 ): Contour[] {
   const out: Contour[] = [];
-  const tol = Math.max(0.01, style.width * 0.02);
+  const tol = Math.max(1e-4, Math.min(0.05, style.width * 0.02));
   for (let i = 0; i < contours.length; i++) {
     const pts = flattenContour(contours[i], tol);
     if (pts.length < 2) continue;
@@ -896,7 +1042,9 @@ export class OpenSlugVectorBuilder {
   /** Fill an SVG path `d` string. */
   fillSVGPath(d: string, options: VectorFillOptions = {}, flipY = false): this {
     const { contours } = parseSVGPath(d, flipY);
-    return this.fillContours(contours, options);
+    const fillContours = closeContoursForFill(contours);
+    if (fillContours.length === 0) return this;
+    return this.fillContours(fillContours, options);
   }
 
   /** Stroke an SVG path `d` string with caps, joins, miter limit, and dashing. */

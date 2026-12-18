@@ -921,6 +921,11 @@ export function encodeSlugAlbum(
   }
 
   if (album.meshIndices.length > 0) {
+    if (album.meshVertices.length > 0xffff) {
+      throw new RangeError(
+        `Slug v7.6 album mesh index overflow: ${album.meshVertices.length} mesh vertices exceed uint16 max (65535)`
+      );
+    }
     const miAbs = bb.align(4);
     bb.patchU32(base + 0x14, miAbs - base);
     for (let i = 0; i < album.meshIndices.length; i++) {
